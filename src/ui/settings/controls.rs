@@ -1,4 +1,5 @@
-use crate::ui::components::{ACCENT, LINE, MUTED, label, panel_heading, row};
+use crate::ui::components::row;
+use crate::ui::theme::palette;
 use crate::ui::{Command, PanelSection, Studio, ToggleField};
 use gpui::{prelude::*, *};
 use photo_frame::settings::StyleNumber;
@@ -12,6 +13,7 @@ impl Studio {
         command: Command,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .id(id)
             .px_3()
@@ -19,9 +21,23 @@ impl Studio {
             .rounded_md()
             .text_sm()
             .cursor_pointer()
-            .bg(rgb(if active { ACCENT } else { 0x25352d }))
-            .text_color(rgb(if active { 0x1a2a20 } else { 0xdfe7df }))
-            .hover(|s| s.bg(rgb(if active { 0xd7e5cd } else { 0x34483b })))
+            .bg(rgb(if active {
+                colors.accent
+            } else {
+                colors.control
+            }))
+            .text_color(rgb(if active {
+                colors.on_accent
+            } else {
+                colors.text
+            }))
+            .hover(|s| {
+                s.bg(rgb(if active {
+                    colors.accent_hover
+                } else {
+                    colors.hover
+                }))
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.command(command.clone(), cx)))
             .child(label.into())
     }
@@ -34,6 +50,7 @@ impl Studio {
         unit: &str,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         row()
             .h(px(34.))
             .justify_between()
@@ -43,9 +60,9 @@ impl Studio {
                 row()
                     .h(px(30.))
                     .rounded_md()
-                    .bg(rgb(0x111c16))
+                    .bg(rgb(colors.input))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(colors.border))
                     .child(self.step_button(key, "−", -step, cx))
                     .child(
                         div()
@@ -65,6 +82,7 @@ impl Studio {
         delta: i32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .id((key.id(), if delta < 0 { 0usize } else { 1usize }))
             .w(px(28.))
@@ -73,9 +91,9 @@ impl Studio {
             .items_center()
             .justify_center()
             .rounded_md()
-            .text_color(rgb(MUTED))
+            .text_color(rgb(colors.muted))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x304333)).text_color(rgb(0xffffff)))
+            .hover(|s| s.bg(rgb(colors.hover)).text_color(rgb(0xffffff)))
             .on_click(
                 cx.listener(move |this, _, _, cx| this.command(Command::Number(key, delta), cx)),
             )
@@ -88,6 +106,7 @@ impl Studio {
         on: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         row()
             .id(key.id())
             .h(px(34.))
@@ -98,7 +117,7 @@ impl Studio {
             .child(
                 row()
                     .gap_2()
-                    .child(label(if on {
+                    .child(colors.label(if on {
                         tr!("common.on")
                     } else {
                         tr!("common.off")
@@ -110,13 +129,17 @@ impl Studio {
                             .rounded_full()
                             .flex()
                             .items_center()
-                            .bg(rgb(if on { ACCENT } else { 0x3b4941 }))
+                            .bg(rgb(if on {
+                                colors.accent
+                            } else {
+                                colors.strong_border
+                            }))
                             .child(
                                 div()
                                     .ml(px(if on { 16. } else { 2. }))
                                     .size(px(14.))
                                     .rounded_full()
-                                    .bg(rgb(if on { 0x203324 } else { 0xa0afa4 })),
+                                    .bg(rgb(if on { colors.on_accent } else { colors.muted })),
                             ),
                     ),
             )
@@ -128,6 +151,7 @@ impl Studio {
         subtitle: impl AsRef<str>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         let (number, open) = match key {
             PanelSection::Styles => ("01", self.styles_open),
             PanelSection::Composition => ("02", self.composition_open),
@@ -141,13 +165,13 @@ impl Studio {
             .rounded_md()
             .p_1()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x26392c)))
+            .hover(|s| s.bg(rgb(colors.control)))
             .on_click(cx.listener(move |this, _, _, cx| this.command(Command::Expand(key), cx)))
-            .child(panel_heading(number, title, subtitle))
+            .child(colors.panel_heading(number, title, subtitle))
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(if open { ACCENT } else { MUTED }))
+                    .text_color(rgb(if open { colors.accent } else { colors.muted }))
                     .child(if open {
                         tr!("common.collapse")
                     } else {
@@ -163,6 +187,7 @@ impl Studio {
         command: Command,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .id(id)
             .flex_1()
@@ -173,12 +198,16 @@ impl Studio {
             .justify_center()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if active { 0x92ae84 } else { LINE }))
-            .bg(rgb(if active { 0x344936 } else { 0x152219 }))
+            .border_color(rgb(if active { colors.accent } else { colors.border }))
+            .bg(rgb(if active {
+                colors.selected
+            } else {
+                colors.input
+            }))
             .text_size(px(12.))
-            .text_color(rgb(if active { ACCENT } else { MUTED }))
+            .text_color(rgb(if active { colors.accent } else { colors.muted }))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x304333)))
+            .hover(|s| s.bg(rgb(colors.hover)))
             .on_click(cx.listener(move |this, _, _, cx| this.command(command.clone(), cx)))
             .child(name.as_ref().to_owned())
     }

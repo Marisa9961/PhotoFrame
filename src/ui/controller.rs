@@ -1,4 +1,5 @@
 use crate::ui::components::{Changed, TextInput, hex, parse_color};
+use crate::ui::theme::Appearance;
 use crate::ui::{Command, FileChoice, PanelSection, Studio, ToggleField};
 use crate::ui::{
     export::{ExportDialog, ExportSession},
@@ -24,6 +25,7 @@ impl Studio {
             Ok(s) => (s, tr!("status.ready")),
             Err(e) => (Settings::default(), tr!("errors.config", error = e)),
         };
+        cx.set_global(Appearance(settings.ui_theme));
         let color_input = cx.new(|cx| TextInput::new(hex(settings.style.color), cx));
         let title_input = cx.new(|cx| TextInput::new(&settings.style.title, cx));
         let subtitle_input = cx.new(|cx| TextInput::new(&settings.style.subtitle, cx));

@@ -1,5 +1,6 @@
 use super::{PreviewTrigger, viewport::ViewTransform};
-use crate::ui::components::{ACCENT, LINE, MUTED, col, label, row};
+use crate::ui::components::{col, row};
+use crate::ui::theme::palette;
 use crate::ui::{Command, Studio};
 use gpui::{prelude::*, *};
 use photo_frame::tr;
@@ -11,6 +12,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = palette(cx);
         let now = std::time::Instant::now();
         self.preview.display.advance(now);
         self.preview
@@ -84,7 +86,7 @@ impl Studio {
                 .child(
                     div()
                         .text_size(px(42.))
-                        .text_color(rgb(ACCENT))
+                        .text_color(rgb(colors.accent))
                         .child(if empty { "+" } else { "…" }),
                 )
                 .child(div().text_xl().child(if empty {
@@ -94,12 +96,14 @@ impl Studio {
                 } else {
                     tr!("preview.failed")
                 }))
-                .child(label(if empty {
+                .child(colors.label(if empty {
                     tr!("preview.drop_hint")
                 } else {
                     tr!("preview.switch_hint")
                 }))
-                .when(empty, |d| d.child(label("JPEG / PNG / WebP / TIFF / BMP")))
+                .when(empty, |d| {
+                    d.child(colors.label("JPEG / PNG / WebP / TIFF / BMP"))
+                })
                 .into_any_element()
         };
         col()
@@ -118,7 +122,7 @@ impl Studio {
                             .flex_shrink_0()
                             .gap_3()
                             .items_center()
-                            .child(label(if self.preview.is_rendering() {
+                            .child(colors.label(if self.preview.is_rendering() {
                                 tr!("preview.updating")
                             } else if empty {
                                 String::new()
@@ -127,20 +131,20 @@ impl Studio {
                             }))
                             .when(self.preview.display.image().is_some(), |d| {
                                 d.child(self.preview_zoom_slider(cx))
-                                    .child(label(format!("{:.2}×", transform.zoom)))
+                                    .child(colors.label(format!("{:.2}×", transform.zoom)))
                                     .child(
                                         div()
                                             .id("preview-fit")
                                             .px_2()
                                             .rounded_sm()
                                             .text_color(rgb(if transform.zoom > 1. {
-                                                ACCENT
+                                                colors.accent
                                             } else {
-                                                MUTED
+                                                colors.muted
                                             }))
                                             .when(transform.zoom > 1., |d| {
                                                 d.cursor_pointer()
-                                                    .hover(|s| s.bg(rgb(LINE)))
+                                                    .hover(|s| s.bg(rgb(colors.border)))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.preview.viewport.reset();
                                                         cx.notify();
@@ -163,12 +167,12 @@ impl Studio {
                     .justify_center()
                     .rounded_lg()
                     .overflow_hidden()
-                    .bg(rgb(0x0b1410))
+                    .bg(rgb(colors.canvas))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(colors.border))
                     .when(empty, |d| {
                         d.cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x17291e)).border_color(rgb(ACCENT)))
+                            .hover(|s| s.bg(rgb(colors.input)).border_color(rgb(colors.accent)))
                     })
                     .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
                         if let Some(image) = this.preview.display.image() {

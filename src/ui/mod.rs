@@ -4,6 +4,7 @@ mod export;
 mod gallery;
 mod preview;
 mod settings;
+mod theme;
 mod view;
 mod window;
 

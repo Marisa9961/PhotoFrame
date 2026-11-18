@@ -1,3 +1,4 @@
+use crate::ui::theme::palette;
 use photo_frame::tr;
 // Adapted from GPUI 0.2.2 examples/input.rs, Copyright Zed Industries. Apache-2.0; see licenses/GPUI-APACHE-2.0.txt.
 use std::ops::Range;
@@ -6,7 +7,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
     point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
@@ -445,6 +446,7 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let colors = palette(cx);
         let input = self.input.read(cx);
         let content = input.content.clone();
         let selected_range = input.selected_range.clone();
@@ -452,7 +454,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (tr!("text.placeholder").into(), hsla(0., 0., 0., 0.2))
+            (tr!("text.placeholder").into(), rgb(colors.muted).into())
         } else {
             (content, style.color)
         };
@@ -506,7 +508,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::blue(),
+                    rgb(colors.accent),
                 )),
             )
         } else {
@@ -522,7 +524,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    rgba((colors.accent << 8) | 0x45),
                 )),
                 None,
             )
@@ -572,6 +574,7 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .flex()
             .key_context("TextInput")
@@ -594,7 +597,7 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0x121e17))
+            .bg(rgb(colors.input))
             .line_height(px(22.))
             .text_size(px(13.))
             .child(
@@ -602,7 +605,7 @@ impl Render for TextInput {
                     .h(px(32.))
                     .w_full()
                     .p(px(4.))
-                    .bg(rgb(0x121e17))
+                    .bg(rgb(colors.input))
                     .rounded_md()
                     .overflow_hidden()
                     .child(TextElement { input: cx.entity() }),

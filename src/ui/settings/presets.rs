@@ -1,4 +1,5 @@
-use crate::ui::components::{ACCENT, LINE, MUTED, PANEL, col, row};
+use crate::ui::components::{col, row};
+use crate::ui::theme::palette;
 use crate::ui::{Command, Studio};
 use gpui::{prelude::*, *};
 use photo_frame::settings::StylePreset;
@@ -11,6 +12,7 @@ impl Studio {
         description: impl AsRef<str>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         let description = description.as_ref().to_owned();
         let active = StylePreset::ALL.get(index).copied() == self.settings.selected_preset;
         let modified = active && self.settings.preset_modified();
@@ -28,10 +30,10 @@ impl Studio {
             .gap_1()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(if active { ACCENT } else { LINE }))
-            .bg(rgb(if active { 0x2a3b2f } else { 0x1b2921 }))
+            .border_color(rgb(if active { colors.accent } else { colors.border }))
+            .bg(rgb(if active { colors.control } else { colors.card }))
             .cursor_pointer()
-            .hover(|s| s.border_color(rgb(0x91aa8a)).bg(rgb(0x2a3b2f)))
+            .hover(|s| s.border_color(rgb(colors.accent)).bg(rgb(colors.control)))
             .on_click(cx.listener(move |this, _, _, cx| this.command(Command::Preset(index), cx)))
             .child(
                 div()
@@ -86,7 +88,7 @@ impl Studio {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(if active { ACCENT } else { LINE }))
+                            .text_color(rgb(if active { colors.accent } else { colors.border }))
                             .child(if active { "●" } else { "○" }),
                     ),
             )
@@ -100,7 +102,7 @@ impl Studio {
                             div()
                                 .min_w_0()
                                 .text_size(px(10.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .child(
                                     if modified {
                                         tr!("presets.modified")
@@ -143,6 +145,7 @@ impl Studio {
         command: Command,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .id(id)
             .flex_shrink_0()
@@ -150,12 +153,12 @@ impl Studio {
             .py(px(2.))
             .rounded_md()
             .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
-            .text_color(rgb(ACCENT))
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.panel))
+            .text_color(rgb(colors.accent))
             .text_size(px(10.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x34483b)).border_color(rgb(ACCENT)))
+            .hover(|s| s.bg(rgb(colors.hover)).border_color(rgb(colors.accent)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.command(command.clone(), cx);

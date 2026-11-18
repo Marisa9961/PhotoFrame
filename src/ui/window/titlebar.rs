@@ -1,5 +1,5 @@
 use super::{Control, bind_button, bind_drag_area, titlebar_height};
-use crate::ui::components::{ACCENT, BG, LINE, MUTED, PANEL};
+use crate::ui::theme::{Palette, palette};
 use gpui::{
     AnyElement, App, Context, PathBuilder, Render, SharedString, Window, canvas, div, point,
     prelude::*, px, rgb,
@@ -10,6 +10,7 @@ pub(in crate::ui) fn render(window: &mut Window, cx: &mut App) -> Option<AnyElem
     if titlebar_height(window) == px(0.) {
         return None;
     }
+    let colors = palette(cx);
     let controls = window.window_controls();
     let drag_area = bind_drag_area(
         div()
@@ -22,7 +23,7 @@ pub(in crate::ui) fn render(window: &mut Window, cx: &mut App) -> Option<AnyElem
             .items_center()
             .px_4()
             .text_size(px(12.))
-            .text_color(rgb(ACCENT))
+            .text_color(rgb(colors.accent))
             .overflow_hidden()
             .child(tr!("app.name")),
         window,
@@ -35,7 +36,7 @@ pub(in crate::ui) fn render(window: &mut Window, cx: &mut App) -> Option<AnyElem
             .flex()
             .h(titlebar_height(window))
             .flex_shrink_0()
-            .bg(rgb(PANEL))
+            .bg(rgb(colors.panel))
             // Paint the separator behind the buttons so hover fills their entire height.
             .child(
                 div()
@@ -44,21 +45,21 @@ pub(in crate::ui) fn render(window: &mut Window, cx: &mut App) -> Option<AnyElem
                     .left_0()
                     .right_0()
                     .h(px(1.))
-                    .bg(rgb(LINE)),
+                    .bg(rgb(colors.border)),
             )
             .child(drag_area)
             .when(controls.minimize, |bar| {
-                bar.child(button(Control::Minimize, window))
+                bar.child(button(Control::Minimize, window, colors))
             })
             .when(controls.maximize, |bar| {
-                bar.child(button(Control::Maximize, window))
+                bar.child(button(Control::Maximize, window, colors))
             })
-            .child(button(Control::Close, window))
+            .child(button(Control::Close, window, colors))
             .into_any_element(),
     )
 }
 
-fn button(control: Control, window: &Window) -> impl IntoElement {
+fn button(control: Control, window: &Window, colors: &'static Palette) -> impl IntoElement {
     let maximized = window.is_maximized();
     let (id, label) = match control {
         Control::Minimize => ("window-minimize", tr!("window.minimize")),
@@ -78,7 +79,7 @@ fn button(control: Control, window: &Window) -> impl IntoElement {
         .hover(move |style| {
             style.bg(rgb(match control {
                 Control::Close => 0xb83a3a,
-                _ => 0x34483b,
+                _ => colors.hover,
             }))
         })
         .map(|button| bind_button(button, control, window))
@@ -111,7 +112,7 @@ fn button(control: Control, window: &Window) -> impl IntoElement {
                         }
                     }
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(0xe7ede5));
+                        window.paint_path(path, rgb(colors.text));
                     }
                 },
             )
@@ -121,16 +122,17 @@ fn button(control: Control, window: &Window) -> impl IntoElement {
 
 struct ControlTooltip(SharedString);
 impl Render for ControlTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(BG))
+            .bg(rgb(colors.background))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(colors.border))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(colors.muted))
             .child(self.0.clone())
     }
 }

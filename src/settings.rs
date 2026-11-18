@@ -296,12 +296,25 @@ where
     Ok(style)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTheme {
+    Ocean,
+    Lavender,
+    Amber,
+    Graphite,
+    #[default]
+    #[serde(other)]
+    Forest,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(flatten, deserialize_with = "deserialize_active_style")]
     pub style: StyleSettings,
     pub language: crate::i18n::Language,
+    pub ui_theme: UiTheme,
     pub selected_preset: Option<StylePreset>,
     /// Only inactive presets are stored here; style is the active edit.
     pub preset_edits: BTreeMap<StylePreset, StyleSettings>,
@@ -317,6 +330,7 @@ impl Default for Settings {
         Self {
             style: StyleSettings::default(),
             language: crate::i18n::Language::default(),
+            ui_theme: UiTheme::default(),
             selected_preset: Some(StylePreset::Atmosphere),
             preset_edits: BTreeMap::new(),
             caption_templates: vec![],

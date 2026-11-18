@@ -1,4 +1,5 @@
-use crate::ui::components::{ACCENT, BG, LINE, MUTED, PANEL, col, label, row};
+use crate::ui::components::{col, row};
+use crate::ui::theme::palette;
 use crate::ui::window;
 use crate::ui::{Command, Studio};
 use gpui::{prelude::*, *};
@@ -6,6 +7,7 @@ use photo_frame::tr;
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         let titlebar = window::render_titlebar(window, cx);
         let resize_handles = window::resize_handles(window);
         let filmstrip = self.filmstrip(window, cx);
@@ -19,8 +21,8 @@ impl Render for Studio {
             .id("studio")
             .relative()
             .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(0xe7ede5))
+            .bg(rgb(colors.background))
+            .text_color(rgb(colors.text))
             .text_sm()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let Some(image) = this.preview.display.image()
@@ -63,9 +65,9 @@ impl Render for Studio {
                             .child(
                                 col()
                                     .flex_shrink_0()
-                                    .bg(rgb(PANEL))
+                                    .bg(rgb(colors.panel))
                                     .border_t_1()
-                                    .border_color(rgb(LINE))
+                                    .border_color(rgb(colors.border))
                                     .px_4()
                                     .py_3()
                                     .gap_2()
@@ -73,7 +75,7 @@ impl Render for Studio {
                                         row()
                                             .flex_shrink_0()
                                             .justify_between()
-                                            .child(label(&tr!(
+                                            .child(colors.label(&tr!(
                                                 "photos.count",
                                                 count = self.photos.len()
                                             )))
@@ -106,9 +108,9 @@ impl Render for Studio {
                             .w(px(360.))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(PANEL))
+                            .bg(rgb(colors.panel))
                             .border_l_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(colors.border))
                             .child(
                                 col()
                                     .flex_shrink_0()
@@ -116,7 +118,7 @@ impl Render for Studio {
                                     .py_3()
                                     .gap_2()
                                     .border_b_1()
-                                    .border_color(rgb(LINE))
+                                    .border_color(rgb(colors.border))
                                     .child(
                                         row()
                                             .justify_between()
@@ -131,16 +133,16 @@ impl Render for Studio {
                                                     .px_2()
                                                     .py_1()
                                                     .rounded_full()
-                                                    .bg(rgb(0x2a3b2f))
+                                                    .bg(rgb(colors.control))
                                                     .text_size(px(10.))
-                                                    .text_color(rgb(ACCENT))
+                                                    .text_color(rgb(colors.accent))
                                                     .child(tr!("studio.live")),
                                             ),
                                     )
                                     .child(
                                         row()
                                             .justify_between()
-                                            .child(label(tr!("studio.subtitle")))
+                                            .child(colors.label(tr!("studio.subtitle")))
                                             .child(
                                                 row()
                                                     .gap_3()
@@ -148,7 +150,7 @@ impl Render for Studio {
                                                         div()
                                                             .id("reset")
                                                             .text_size(px(11.))
-                                                            .text_color(rgb(MUTED))
+                                                            .text_color(rgb(colors.muted))
                                                             .cursor_pointer()
                                                             .hover(|s| s.text_color(rgb(0xffffff)))
                                                             .on_click(cx.listener(
@@ -162,7 +164,7 @@ impl Render for Studio {
                                                         div()
                                                             .id("open-settings")
                                                             .text_size(px(11.))
-                                                            .text_color(rgb(ACCENT))
+                                                            .text_color(rgb(colors.accent))
                                                             .cursor_pointer()
                                                             .hover(|s| s.text_color(rgb(0xffffff)))
                                                             .on_click(cx.listener(
@@ -190,8 +192,8 @@ impl Render for Studio {
                                     .flex_shrink_0()
                                     .p_4()
                                     .border_t_1()
-                                    .border_color(rgb(LINE))
-                                    .bg(rgb(0x16231b))
+                                    .border_color(rgb(colors.border))
+                                    .bg(rgb(colors.background))
                                     .child(self.export_panel(cx)),
                             ),
                     ),
@@ -204,9 +206,9 @@ impl Render for Studio {
                     .flex()
                     .items_center()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(colors.border))
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .overflow_hidden()
                     .child(status),
             )

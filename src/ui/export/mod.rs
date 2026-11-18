@@ -1,8 +1,9 @@
+use crate::ui::theme::palette;
 mod dialog;
 
 pub(super) use dialog::ExportDialog;
 
-use crate::ui::components::{ACCENT, LINE, col, label, row, section};
+use crate::ui::components::{col, row};
 use crate::ui::{Command, Studio};
 use gpui::{AnyElement, Context, FontWeight, Task, div, prelude::*, px, relative, rgb};
 use photo_frame::{
@@ -212,6 +213,7 @@ impl Drop for ExportSession {
 
 impl Studio {
     pub(super) fn export_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = palette(cx);
         col()
             .gap_2()
             .when(!self.exports.is_running(), |d| {
@@ -224,11 +226,11 @@ impl Studio {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(rgb(ACCENT))
-                        .text_color(rgb(0x192a1c))
+                        .bg(rgb(colors.accent))
+                        .text_color(rgb(colors.on_accent))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xd7e5cd)))
+                        .hover(|s| s.bg(rgb(colors.accent_hover)))
                         .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx)))
                         .child(tr!("export.open")),
                 )
@@ -237,24 +239,29 @@ impl Studio {
                 d.child(
                     row()
                         .justify_between()
-                        .child(section(tr!("export.running")))
-                        .child(label(format!(
+                        .child(colors.section(tr!("export.running")))
+                        .child(colors.label(format!(
                             "{} / {}",
                             self.exports.progress().0,
                             self.exports.progress().1
                         ))),
                 )
                 .child(
-                    div().h(px(3.)).w_full().rounded_full().bg(rgb(LINE)).child(
-                        div()
-                            .h_full()
-                            .w(relative(
-                                self.exports.progress().0 as f32
-                                    / self.exports.progress().1.max(1) as f32,
-                            ))
-                            .rounded_full()
-                            .bg(rgb(ACCENT)),
-                    ),
+                    div()
+                        .h(px(3.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(rgb(colors.border))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(
+                                    self.exports.progress().0 as f32
+                                        / self.exports.progress().1.max(1) as f32,
+                                ))
+                                .rounded_full()
+                                .bg(rgb(colors.accent)),
+                        ),
                 )
                 .child(self.button(
                     "cancel",

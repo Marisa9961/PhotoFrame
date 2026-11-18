@@ -1,3 +1,4 @@
+use crate::ui::theme::palette;
 use gpui::{Bounds, DevicePixels, ObjectFit, Pixels, Point, Size, point, px};
 use std::{
     cell::Cell,
@@ -10,7 +11,7 @@ impl crate::ui::Studio {
         &self,
         cx: &gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        use crate::ui::components::{ACCENT, LINE};
+        let colors = palette(cx);
         use gpui::{
             InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Styled, canvas, div,
             rgb,
@@ -50,13 +51,13 @@ impl crate::ui::Studio {
                     .w(px(100.))
                     .h(px(4.))
                     .rounded_full()
-                    .bg(rgb(LINE))
+                    .bg(rgb(colors.border))
                     .child(
                         div()
                             .w(px(100. * fraction))
                             .h_full()
                             .rounded_full()
-                            .bg(rgb(ACCENT)),
+                            .bg(rgb(colors.accent)),
                     ),
             )
             .child(
@@ -66,7 +67,7 @@ impl crate::ui::Studio {
                     .top(px(5.))
                     .size(px(12.))
                     .rounded_full()
-                    .bg(rgb(ACCENT)),
+                    .bg(rgb(colors.accent)),
             )
     }
 }

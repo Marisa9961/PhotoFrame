@@ -1,11 +1,14 @@
-use crate::ui::components::{LINE, label, panel_card, row, section};
+use crate::ui::components::row;
+use crate::ui::theme::palette;
 use crate::ui::{Command, FileChoice, PanelSection, Studio, ToggleField};
 use gpui::{prelude::*, *};
 use photo_frame::settings::StyleNumber;
 use photo_frame::tr;
 impl Studio {
     pub(in crate::ui) fn typography_panel(&self, cx: &Context<Self>) -> impl IntoElement {
-        panel_card()
+        let colors = palette(cx);
+        colors
+            .panel_card()
             .child(self.fold_header(PanelSection::Text, tr!("text.title"), tr!("text.hint"), cx))
             .when(self.text_open, |d| {
                 d.child(
@@ -115,11 +118,11 @@ impl Studio {
                             cx,
                         )),
                 )
-                .child(label(tr!("text.title_label")))
+                .child(colors.label(tr!("text.title_label")))
                 .child(self.title_input.clone())
-                .child(label(tr!("text.subtitle_label")))
+                .child(colors.label(tr!("text.subtitle_label")))
                 .child(self.subtitle_input.clone())
-                .child(label(tr!("text.variables")))
+                .child(colors.label(tr!("text.variables")))
                 .child(self.button(
                     "caption-default",
                     tr!("text.default_template"),
@@ -127,8 +130,8 @@ impl Studio {
                     Command::CaptionDefault,
                     cx,
                 ))
-                .child(div().h(px(1.)).bg(rgb(LINE)))
-                .child(section(tr!("text.templates")))
+                .child(div().h(px(1.)).bg(rgb(colors.border)))
+                .child(colors.section(tr!("text.templates")))
                 .child(self.template_name.clone())
                 .child(self.button(
                     "save-template",
@@ -137,7 +140,7 @@ impl Studio {
                     Command::TemplateSave,
                     cx,
                 ))
-                .child(label(tr!("text.template_hint")))
+                .child(colors.label(tr!("text.template_hint")))
                 .children(self.settings.caption_templates.iter().enumerate().map(
                     |(index, template)| {
                         row()

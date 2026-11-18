@@ -1,8 +1,9 @@
+use crate::ui::theme::palette;
 mod thumbnails;
 
 pub(super) use thumbnails::Thumbnails;
 
-use crate::ui::components::{ACCENT, LINE, col, label, row};
+use crate::ui::components::{col, row};
 use crate::ui::{Command, Studio};
 use gpui::{prelude::*, *};
 use photo_frame::tr;
@@ -48,6 +49,7 @@ impl FilmstripWindow {
 
 impl Studio {
     pub(super) fn filmstrip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = palette(cx);
         // Removing CPU buffers alone does not free GPUI's uploaded image tiles.
         for image in self.thumbnails.take_retired() {
             let _ = window.drop_image(image);
@@ -97,11 +99,15 @@ impl Studio {
                         .rounded_md()
                         .cursor_pointer()
                         .border_2()
-                        .border_color(rgb(if self.selected == index { ACCENT } else { LINE }))
-                        .bg(rgb(if self.selected == index {
-                            0x304333
+                        .border_color(rgb(if self.selected == index {
+                            colors.accent
                         } else {
-                            0x202e26
+                            colors.border
+                        }))
+                        .bg(rgb(if self.selected == index {
+                            colors.hover
+                        } else {
+                            colors.card
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.command(Command::Select(index), cx)
@@ -121,7 +127,7 @@ impl Studio {
                                         .object_fit(ObjectFit::Contain)
                                         .into_any_element()
                                 } else {
-                                    label(format!("{:02}", index + 1)).into_any_element()
+                                    colors.label(format!("{:02}", index + 1)).into_any_element()
                                 }),
                         )
                         .child(
@@ -142,13 +148,18 @@ impl Studio {
                         .justify_center()
                         .gap_1()
                         .border_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(colors.border))
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|s| s.border_color(rgb(ACCENT)).bg(rgb(0x304333)))
+                        .hover(|s| s.border_color(rgb(colors.accent)).bg(rgb(colors.hover)))
                         .on_click(cx.listener(|this, _, _, cx| this.command(Command::Import, cx)))
-                        .child(div().text_size(px(26.)).text_color(rgb(ACCENT)).child("+"))
-                        .child(label(tr!("photos.add")))
+                        .child(
+                            div()
+                                .text_size(px(26.))
+                                .text_color(rgb(colors.accent))
+                                .child("+"),
+                        )
+                        .child(colors.label(tr!("photos.add")))
                         .into_any_element()
                 };
                 div()

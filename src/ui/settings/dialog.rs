@@ -1,8 +1,10 @@
 use crate::ui::Studio;
-use crate::ui::components::{ACCENT, LINE, MUTED, PANEL, col, label, row, section};
+use crate::ui::components::{col, row};
+use crate::ui::theme::{Appearance, Palette, palette};
 use crate::ui::window;
 use gpui::{prelude::*, *};
 use photo_frame::i18n::Language;
+use photo_frame::settings::UiTheme;
 use photo_frame::tr;
 
 pub(in crate::ui) struct SettingsDialog {
@@ -39,6 +41,67 @@ impl SettingsDialog {
         }
     }
 
+    fn change_theme(&mut self, theme: UiTheme, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.parent.update(cx, |parent, cx| {
+            parent.settings.ui_theme = theme;
+            cx.set_global(Appearance(theme));
+            let _ = parent.flush_preferences();
+            cx.notify();
+        });
+        window.refresh();
+    }
+
+    fn theme_picker(&self, cx: &Context<Self>) -> impl IntoElement {
+        let selected = Appearance::current(cx);
+        let colors = palette(cx);
+        let themes = [
+            (UiTheme::Forest, tr!("settings.theme_forest")),
+            (UiTheme::Ocean, tr!("settings.theme_ocean")),
+            (UiTheme::Lavender, tr!("settings.theme_lavender")),
+            (UiTheme::Amber, tr!("settings.theme_amber")),
+            (UiTheme::Graphite, tr!("settings.theme_graphite")),
+        ];
+        row().gap_2().children(
+            themes
+                .into_iter()
+                .enumerate()
+                .map(|(index, (theme, name))| {
+                    let active = selected == theme;
+                    col()
+                        .id(("ui-theme", index))
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .px_1()
+                        .py_2()
+                        .gap_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(if active { colors.accent } else { colors.border }))
+                        .bg(rgb(if active { colors.selected } else { colors.card }))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(colors.hover)).border_color(rgb(colors.accent)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_theme(theme, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .size(px(20.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(rgb(Palette::for_theme(theme).accent))
+                                .when(active, |dot| {
+                                    dot.text_xs().text_color(rgb(colors.on_accent)).child("✓")
+                                }),
+                        )
+                        .child(div().text_xs().text_center().child(name))
+                }),
+        )
+    }
+
     fn change_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
         if language == self.language && language != Language::System {
             return;
@@ -66,7 +129,8 @@ impl SettingsDialog {
 
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().id("settings-overlay").absolute().inset_0().top(window::titlebar_height(window)).occlude().bg(rgba(0x030a07cc))
+        let colors = palette(cx);
+        div().id("settings-overlay").absolute().inset_0().top(window::titlebar_height(window)).occlude().bg(rgba((colors.canvas << 8) | 0xcc))
             .flex().items_center().justify_center().p_5().track_focus(&self.focus_handle)
             .on_mouse_down(MouseButton::Left, cx.listener(|this,_,window,cx| {
                 window.focus(&this.focus_handle); cx.stop_propagation();
@@ -78,16 +142,20 @@ impl Render for SettingsDialog {
                 cx.stop_propagation();
             }))
             .child(col().w(px(560.)).max_w_full().max_h_full().min_h_0()
-                .rounded_xl().overflow_hidden().shadow_2xl().border_1().border_color(rgb(0x49614c))
-                .bg(rgb(PANEL)).text_color(rgb(0xe7ede5)).text_sm()
-                .child(row().px_5().py_4().justify_between().flex_shrink_0().border_b_1().border_color(rgb(LINE))
-                    .child(section(tr!("settings.title")))
+                .rounded_xl().overflow_hidden().shadow_2xl().border_1().border_color(rgb(colors.strong_border))
+                .bg(rgb(colors.panel)).text_color(rgb(colors.text)).text_sm()
+                .child(row().px_5().py_4().justify_between().flex_shrink_0().border_b_1().border_color(rgb(colors.border))
+                    .child(colors.section(tr!("settings.title")))
                     .child(div().id("close-settings").size(px(30.)).rounded_md().cursor_pointer()
-                        .flex().items_center().justify_center().text_color(rgb(MUTED)).hover(|s|s.bg(rgb(0x304333)))
+                        .flex().items_center().justify_center().text_color(rgb(colors.muted)).hover(|s|s.bg(rgb(colors.hover)))
                         .on_click(cx.listener(|this,_,window,cx|this.close(window,cx))).child("×")))
                 .child(div().id("settings-content").min_h_0().overflow_y_scroll().p_5()
                     .child(col().gap_4()
-                        .child(section(tr!("settings.language")))
+                        .child(col().gap_2()
+                            .child(colors.section(tr!("settings.theme")))
+                            .child(self.theme_picker(cx)))
+                        .child(div().h(px(1.)).bg(rgb(colors.border)))
+                        .child(colors.section(tr!("settings.language")))
                         .child(row().gap_2().children([
                             (Language::System, tr!("settings.system_language")),
                             (Language::English, "English".to_owned()),
@@ -95,26 +163,26 @@ impl Render for SettingsDialog {
                         ].into_iter().enumerate().map(|(i,(language,name))| {
                             let active = self.language == language;
                             div().id(("language",i)).flex_1().px_3().py_2().rounded_md().text_center()
-                                .bg(rgb(if active {0x354c37} else {0x25352d}))
-                                .border_1().border_color(rgb(if active {ACCENT} else {LINE}))
-                                .cursor_pointer().hover(|s|s.border_color(rgb(ACCENT)))
+                                .bg(rgb(if active {colors.selected} else {colors.control}))
+                                .border_1().border_color(rgb(if active {colors.accent} else {colors.border}))
+                                .cursor_pointer().hover(|s|s.border_color(rgb(colors.accent)))
                                 .on_click(cx.listener(move |this,_,window,cx|this.change_language(language,window,cx)))
                                 .child(name)
                         })))
-                        .child(label(tr!("settings.language_hint")))
-                        .child(div().h(px(1.)).bg(rgb(LINE)))
-                        .child(section(tr!("settings.about")))
+                        .child(colors.label(tr!("settings.language_hint")))
+                        .child(div().h(px(1.)).bg(rgb(colors.border)))
+                        .child(colors.section(tr!("settings.about")))
                         .child(col().gap_1()
                             .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child(tr!("app.name")))
-                            .child(label(tr!("settings.version", version = env!("CARGO_PKG_VERSION")))))
-                        .child(label(tr!("settings.description")))
-                        .child(row().justify_between().child(label(tr!("settings.author"))).child("Marisa9961"))
-                        .child(row().justify_between().child(label(tr!("settings.license"))).child("MIT"))
-                        .child(label(tr!("settings.third_party")))
-                        .child(label("This software is based in part on the work of the Independent JPEG Group."))))
-                .child(row().px_5().py_4().justify_between().flex_shrink_0().border_t_1().border_color(rgb(LINE))
-                    .child(label("© 2026 Marisa9961"))
-                    .child(div().id("dismiss-settings").px_5().py_2().rounded_md().bg(rgb(ACCENT)).text_color(rgb(0x192a1c)).cursor_pointer()
-                        .hover(|s|s.bg(rgb(0xd7e5cd))).on_click(cx.listener(|this,_,window,cx|this.close(window,cx))).child(tr!("common.close")))))
+                            .child(colors.label(tr!("settings.version", version = env!("CARGO_PKG_VERSION")))))
+                        .child(colors.label(tr!("settings.description")))
+                        .child(row().justify_between().child(colors.label(tr!("settings.author"))).child("Marisa9961"))
+                        .child(row().justify_between().child(colors.label(tr!("settings.license"))).child("MIT"))
+                        .child(colors.label(tr!("settings.third_party")))
+                        .child(colors.label("This software is based in part on the work of the Independent JPEG Group."))))
+                .child(row().px_5().py_4().justify_between().flex_shrink_0().border_t_1().border_color(rgb(colors.border))
+                    .child(colors.label("© 2026 Marisa9961"))
+                    .child(div().id("dismiss-settings").px_5().py_2().rounded_md().bg(rgb(colors.accent)).text_color(rgb(colors.on_accent)).cursor_pointer()
+                        .hover(|s|s.bg(rgb(colors.accent_hover))).on_click(cx.listener(|this,_,window,cx|this.close(window,cx))).child(tr!("common.close")))))
     }
 }

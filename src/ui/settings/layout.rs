@@ -1,14 +1,17 @@
-use crate::ui::components::{ACCENT, LINE, MUTED, col, label, panel_card, row};
+use crate::ui::components::{col, row};
+use crate::ui::theme::palette;
 use crate::ui::{Command, PanelSection, Studio, ToggleField};
 use gpui::{prelude::*, *};
 use photo_frame::settings::{Background, Ratio, StyleNumber};
 use photo_frame::tr;
 impl Studio {
     pub(in crate::ui) fn layout_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = palette(cx);
         col()
             .gap_4()
             .child(
-                panel_card()
+                colors
+                    .panel_card()
                     .child(self.fold_header(
                         PanelSection::Styles,
                         tr!("presets.title"),
@@ -55,7 +58,8 @@ impl Studio {
                     }),
             )
             .child(
-                panel_card()
+                colors
+                    .panel_card()
                     .child(self.fold_header(
                         PanelSection::Composition,
                         tr!("layout.title"),
@@ -86,11 +90,23 @@ impl Studio {
                                         .justify_center()
                                         .rounded_md()
                                         .cursor_pointer()
-                                        .bg(rgb(if active { 0x344936 } else { 0x152219 }))
+                                        .bg(rgb(if active {
+                                            colors.selected
+                                        } else {
+                                            colors.input
+                                        }))
                                         .border_1()
-                                        .border_color(rgb(if active { 0x92ae84 } else { LINE }))
-                                        .text_color(rgb(if active { ACCENT } else { MUTED }))
-                                        .hover(|s| s.bg(rgb(0x304333)))
+                                        .border_color(rgb(if active {
+                                            colors.accent
+                                        } else {
+                                            colors.border
+                                        }))
+                                        .text_color(rgb(if active {
+                                            colors.accent
+                                        } else {
+                                            colors.muted
+                                        }))
+                                        .hover(|s| s.bg(rgb(colors.hover)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.command(Command::Ratio(ratio), cx)
                                         }))
@@ -101,16 +117,16 @@ impl Studio {
                                                 .rounded(px(2.))
                                                 .border_1()
                                                 .border_color(rgb(if active {
-                                                    ACCENT
+                                                    colors.accent
                                                 } else {
-                                                    MUTED
+                                                    colors.muted
                                                 })),
                                         )
                                         .child(div().text_size(px(10.)).child(name))
                                 }),
                             ),
                         )
-                        .child(div().h(px(1.)).bg(rgb(LINE)))
+                        .child(div().h(px(1.)).bg(rgb(colors.border)))
                         .child(
                             col()
                                 .gap_1()
@@ -144,11 +160,12 @@ impl Studio {
                                     cx,
                                 )),
                         )
-                        .child(label(tr!("layout.padding_hint")))
+                        .child(colors.label(tr!("layout.padding_hint")))
                     }),
             )
             .child(
-                panel_card()
+                colors
+                    .panel_card()
                     .child(self.fold_header(
                         PanelSection::Layout,
                         tr!("background.title"),
@@ -193,9 +210,9 @@ impl Studio {
                                             .border_2()
                                             .border_color(rgb(
                                                 if self.settings.style.color == color {
-                                                    ACCENT
+                                                    colors.accent
                                                 } else {
-                                                    LINE
+                                                    colors.border
                                                 },
                                             ))
                                             .bg(rgb((u32::from(color[0]) << 16)

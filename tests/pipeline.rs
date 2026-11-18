@@ -2,7 +2,7 @@ use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
 use photo_frame::settings::StyleSettings;
 use photo_frame::{
     render::{self, Engine, Photo},
-    settings::{Background, Format, Ratio, RenderSettings, Settings, StylePreset},
+    settings::{Background, Format, Ratio, RenderSettings, Settings, StylePreset, UiTheme},
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -497,7 +497,9 @@ fn preferences_replace_and_reload_from_a_single_settings_file() {
     let directory = Scratch::new();
     let path = directory.0.join("settings.json");
     std::fs::write(&path, br#"{"quality":95}"#).unwrap();
-    assert_eq!(Settings::load_from(&path).unwrap().quality, 95);
+    let legacy = Settings::load_from(&path).unwrap();
+    assert_eq!(legacy.quality, 95);
+    assert_eq!(legacy.ui_theme, UiTheme::Forest);
     let mut settings = Settings {
         style: StyleSettings {
             padding: 8,
@@ -513,6 +515,9 @@ fn preferences_replace_and_reload_from_a_single_settings_file() {
     settings
         .caption_templates
         .push(settings.caption_template("旅行".into()));
+    let render_settings = settings.render_settings();
+    settings.ui_theme = UiTheme::Ocean;
+    assert_eq!(settings.render_settings(), render_settings);
     settings.save_to(&path).unwrap();
     assert_eq!(Settings::load_from(&path).unwrap(), settings);
     settings.style.padding = 5;
@@ -522,6 +527,7 @@ fn preferences_replace_and_reload_from_a_single_settings_file() {
     settings.style.title = "下一段旅程".into();
     settings.format = Format::Jpeg;
     settings.quality = 95;
+    settings.ui_theme = UiTheme::Graphite;
     settings.save_to(&path).unwrap();
     assert_eq!(Settings::load_from(&path).unwrap(), settings);
     let mut saved: serde_json::Value =
