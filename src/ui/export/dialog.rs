@@ -1,5 +1,5 @@
 use crate::ui::Studio;
-use crate::ui::components::{col, row};
+use crate::ui::components::{Icon, col, row};
 use crate::ui::theme::palette;
 use crate::ui::window;
 use gpui::{prelude::*, *};
@@ -155,6 +155,18 @@ impl ExportDialog {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let colors = palette(cx);
+        let foreground = if !enabled {
+            colors.muted
+        } else if active {
+            colors.on_accent
+        } else {
+            colors.text
+        };
+        let icon = match action {
+            Action::Directory => Some(Icon::OpenFolder),
+            Action::Start => Some(Icon::Export),
+            _ => None,
+        };
         div()
             .id(id)
             .flex_1()
@@ -173,13 +185,7 @@ impl ExportDialog {
             } else {
                 colors.control
             }))
-            .text_color(rgb(if !enabled {
-                colors.muted
-            } else if active {
-                colors.on_accent
-            } else {
-                colors.text
-            }))
+            .text_color(rgb(foreground))
             .when(enabled, |d| {
                 d.cursor_pointer().hover(|s| {
                     s.bg(rgb(if active {
@@ -194,6 +200,9 @@ impl ExportDialog {
                     this.action(action.clone(), window, cx);
                 }
             }))
+            .when_some(icon, |button, icon| {
+                button.gap_1().child(icon.render(16., foreground))
+            })
             .child(text.into())
     }
     fn number(
@@ -269,8 +278,8 @@ impl Render for ExportDialog {
                 .min_h_0().rounded_xl().overflow_hidden().border_1().border_color(rgb(colors.strong_border))
                 .shadow_2xl().bg(rgb(colors.panel)).text_color(rgb(colors.text)).text_sm()
                 .child(row().px_5().py_4().gap_3().flex_shrink_0().border_b_1().border_color(rgb(colors.border))
-                    .child(div().size(px(42.)).rounded_lg().bg(rgb(colors.selected)).text_color(rgb(colors.accent))
-                        .flex().items_center().justify_center().text_size(px(23.)).child("↗"))
+                    .child(div().size(px(42.)).rounded_lg().bg(rgb(colors.selected))
+                        .flex().items_center().justify_center().child(Icon::Export.render(22., colors.accent)))
                     .child(col().flex_1().gap_1()
                         .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child(tr!("export.title")))
                         .child(colors.label(tr!("export.hint"))))
@@ -326,7 +335,7 @@ impl Render for ExportDialog {
                     .child(row().gap_3().items_center()
                         .child(col().flex_1().min_w_0().child(colors.label(if self.count==0 {tr!("export.import_first")}
                             else if self.settings.output.is_none(){tr!("export.choose_first")}else{tr!("export.ready")})))
-                        .child(row().w(px(320.)).gap_2()
+                        .child(row().w(px(352.)).gap_2()
                             .child(self.button("cancel",tr!("common.cancel"),false,true,Action::Close,cx))
                             .child(self.button("save",tr!("export.apply"),false,true,Action::Save,cx))
                             .child(self.button("start",tr!("export.start"),true,ready,Action::Start,cx))))))

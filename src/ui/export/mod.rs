@@ -3,7 +3,7 @@ mod dialog;
 
 pub(super) use dialog::ExportDialog;
 
-use crate::ui::components::{col, row};
+use crate::ui::components::{Icon, col, row};
 use crate::ui::{Command, Studio};
 use gpui::{AnyElement, Context, FontWeight, Task, div, prelude::*, px, relative, rgb};
 use photo_frame::{
@@ -226,12 +226,14 @@ impl Studio {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .gap_2()
                         .bg(rgb(colors.accent))
                         .text_color(rgb(colors.on_accent))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(colors.accent_hover)))
                         .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx)))
+                        .child(Icon::Export.render(18., colors.on_accent))
                         .child(tr!("export.open")),
                 )
             })

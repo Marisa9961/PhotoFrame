@@ -77,7 +77,7 @@
   "text.save_template": "Save text and font",
   "text.template_hint": "Matching names update existing templates. Saved on exit or successful export.",
   "common.delete": "Delete",
-  "export.open": "Export photos  ↗",
+  "export.open": "Export photos",
   "export.running": "Exporting",
   "export.stop": "Stop remaining tasks",
   "export.choose_directory": "Choose an export folder",

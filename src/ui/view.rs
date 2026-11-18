@@ -1,4 +1,4 @@
-use crate::ui::components::{col, row};
+use crate::ui::components::{Icon, col, row};
 use crate::ui::theme::palette;
 use crate::ui::window;
 use crate::ui::{Command, Studio};
@@ -161,17 +161,23 @@ impl Render for Studio {
                                                             .child(tr!("common.reset")),
                                                     )
                                                     .child(
-                                                        div()
+                                                        row()
                                                             .id("open-settings")
+                                                            .gap_1()
+                                                            .rounded_sm()
                                                             .text_size(px(11.))
                                                             .text_color(rgb(colors.accent))
                                                             .cursor_pointer()
-                                                            .hover(|s| s.text_color(rgb(0xffffff)))
+                                                            .hover(|s| s.bg(rgb(colors.hover)))
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
                                                                     this.open_settings(window, cx)
                                                                 },
                                                             ))
+                                                            .child(
+                                                                Icon::Settings
+                                                                    .render(14., colors.accent),
+                                                            )
                                                             .child(tr!("settings.title")),
                                                     ),
                                             ),

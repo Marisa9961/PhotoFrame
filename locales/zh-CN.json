@@ -77,7 +77,7 @@
   "text.save_template": "保存当前字体与文字",
   "text.template_hint": "同名模板会更新；关闭应用或导出成功时写入配置",
   "common.delete": "删除",
-  "export.open": "导出照片  ↗",
+  "export.open": "导出照片",
   "export.running": "正在导出",
   "export.stop": "停止后续任务",
   "export.choose_directory": "选择照片保存文件夹",

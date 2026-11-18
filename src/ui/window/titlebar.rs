@@ -1,9 +1,7 @@
 use super::{Control, bind_button, bind_drag_area, titlebar_height};
+use crate::ui::components::line_icon;
 use crate::ui::theme::{Palette, palette};
-use gpui::{
-    AnyElement, App, Context, PathBuilder, Render, SharedString, Window, canvas, div, point,
-    prelude::*, px, rgb,
-};
+use gpui::{AnyElement, App, Context, Render, SharedString, Window, div, prelude::*, px, rgb};
 use photo_frame::tr;
 
 pub(in crate::ui) fn render(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -67,6 +65,15 @@ fn button(control: Control, window: &Window, colors: &'static Palette) -> impl I
         Control::Maximize => ("window-maximize", tr!("window.maximize")),
         Control::Close => ("window-close", tr!("window.close")),
     };
+    let lines: &[&[(f32, f32)]] = match control {
+        Control::Minimize => &[&[(1., 9.), (11., 9.)]],
+        Control::Maximize if maximized => &[
+            &[(4., 3.), (4., 1.), (11., 1.), (11., 8.), (9., 8.)],
+            &[(1., 4.), (8., 4.), (8., 11.), (1., 11.), (1., 4.)],
+        ],
+        Control::Maximize => &[&[(1., 1.), (11., 1.), (11., 11.), (1., 11.), (1., 1.)]],
+        Control::Close => &[&[(1., 1.), (11., 11.)], &[(11., 1.), (1., 11.)]],
+    };
     div()
         .id(id)
         .relative()
@@ -84,40 +91,7 @@ fn button(control: Control, window: &Window, colors: &'static Palette) -> impl I
         })
         .map(|button| bind_button(button, control, window))
         .tooltip(move |_, cx| cx.new(|_| ControlTooltip(label.clone().into())).into())
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    // Draw controls as vectors so they do not depend on system icon fonts.
-                    let lines: &[&[(f32, f32)]] = match control {
-                        Control::Minimize => &[&[(1., 9.), (11., 9.)]],
-                        Control::Maximize if maximized => &[
-                            &[(4., 3.), (4., 1.), (11., 1.), (11., 8.), (9., 8.)],
-                            &[(1., 4.), (8., 4.), (8., 11.), (1., 11.), (1., 4.)],
-                        ],
-                        Control::Maximize => {
-                            &[&[(1., 1.), (11., 1.), (11., 11.), (1., 11.), (1., 1.)]]
-                        }
-                        Control::Close => &[&[(1., 1.), (11., 11.)], &[(11., 1.), (1., 11.)]],
-                    };
-                    let mut path = PathBuilder::stroke(px(1.));
-                    for line in lines {
-                        for (index, &(x, y)) in line.iter().enumerate() {
-                            let point = bounds.origin + point(px(x), px(y));
-                            if index == 0 {
-                                path.move_to(point);
-                            } else {
-                                path.line_to(point);
-                            }
-                        }
-                    }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(colors.text));
-                    }
-                },
-            )
-            .size(px(12.)),
-        )
+        .child(line_icon(lines, 12., 12., colors.text))
 }
 
 struct ControlTooltip(SharedString);

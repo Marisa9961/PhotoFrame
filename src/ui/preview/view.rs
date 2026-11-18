@@ -1,5 +1,5 @@
 use super::{PreviewTrigger, viewport::ViewTransform};
-use crate::ui::components::{col, row};
+use crate::ui::components::{Icon, col, row};
 use crate::ui::theme::palette;
 use crate::ui::{Command, Studio};
 use gpui::{prelude::*, *};
@@ -83,12 +83,17 @@ impl Studio {
             col()
                 .items_center()
                 .gap_4()
-                .child(
-                    div()
-                        .text_size(px(42.))
-                        .text_color(rgb(colors.accent))
-                        .child(if empty { "+" } else { "…" }),
-                )
+                .when(empty, |panel| {
+                    panel.child(Icon::AddPhoto.render(42., colors.accent))
+                })
+                .when(!empty, |panel| {
+                    panel.child(
+                        div()
+                            .text_size(px(42.))
+                            .text_color(rgb(colors.accent))
+                            .child("…"),
+                    )
+                })
                 .child(div().text_xl().child(if empty {
                     tr!("preview.import")
                 } else if self.preview.is_rendering() {
@@ -130,19 +135,18 @@ impl Studio {
                                 tr!("preview.title")
                             }))
                             .when(self.preview.display.image().is_some(), |d| {
+                                let can_fit = transform.zoom > 1.;
+                                let fit_color = if can_fit { colors.accent } else { colors.muted };
                                 d.child(self.preview_zoom_slider(cx))
                                     .child(colors.label(format!("{:.2}×", transform.zoom)))
                                     .child(
-                                        div()
+                                        row()
                                             .id("preview-fit")
                                             .px_2()
+                                            .gap_1()
                                             .rounded_sm()
-                                            .text_color(rgb(if transform.zoom > 1. {
-                                                colors.accent
-                                            } else {
-                                                colors.muted
-                                            }))
-                                            .when(transform.zoom > 1., |d| {
+                                            .text_color(rgb(fit_color))
+                                            .when(can_fit, |d| {
                                                 d.cursor_pointer()
                                                     .hover(|s| s.bg(rgb(colors.border)))
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -150,6 +154,7 @@ impl Studio {
                                                         cx.notify();
                                                     }))
                                             })
+                                            .child(Icon::Fit.render(14., fit_color))
                                             .child(tr!("preview.fit")),
                                     )
                             }),

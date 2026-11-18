@@ -1,6 +1,8 @@
 use crate::ui::theme::Palette;
+mod icon;
 mod input;
 
+pub(super) use icon::{Icon, line_icon};
 pub(crate) use input::init;
 pub(super) use input::{Changed, TextInput};
 

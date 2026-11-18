@@ -3,7 +3,7 @@ mod thumbnails;
 
 pub(super) use thumbnails::Thumbnails;
 
-use crate::ui::components::{col, row};
+use crate::ui::components::{Icon, col, row};
 use crate::ui::{Command, Studio};
 use gpui::{prelude::*, *};
 use photo_frame::tr;
@@ -153,12 +153,7 @@ impl Studio {
                         .cursor_pointer()
                         .hover(|s| s.border_color(rgb(colors.accent)).bg(rgb(colors.hover)))
                         .on_click(cx.listener(|this, _, _, cx| this.command(Command::Import, cx)))
-                        .child(
-                            div()
-                                .text_size(px(26.))
-                                .text_color(rgb(colors.accent))
-                                .child("+"),
-                        )
+                        .child(Icon::AddPhoto.render(24., colors.accent))
                         .child(colors.label(tr!("photos.add")))
                         .into_any_element()
                 };
