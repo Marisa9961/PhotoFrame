@@ -17,11 +17,15 @@ impl Studio {
         let active = self.settings.selected_preset == Some(preset);
         let modified = active && self.settings.preset_modified();
         let confirming = modified && self.pending_preset_restore == self.settings.selected_preset;
-        let (id, surround) = match preset {
-            StylePreset::Light => ("style-card-light", 0xe5e2d8),
-            StylePreset::Dark => ("style-card-dark", 0x121a17),
-            StylePreset::Atmosphere => ("style-card-atmosphere", 0x4b6550),
-            StylePreset::Polaroid => ("style-card-polaroid", 0xe5e2d8),
+        let (id, surround, caption) = match preset {
+            StylePreset::Light => ("style-card-light", colors.accent_hover, colors.on_accent),
+            StylePreset::Dark => ("style-card-dark", colors.canvas, colors.accent_hover),
+            StylePreset::Atmosphere => (
+                "style-card-atmosphere",
+                colors.selected,
+                colors.accent_hover,
+            ),
+            StylePreset::Polaroid => ("style-card-polaroid", colors.text, colors.on_accent),
         };
         col()
             .id(id)
@@ -63,7 +67,7 @@ impl Studio {
                                     } else {
                                         0.
                                     }))
-                                    .bg(rgb(0x819782))
+                                    .bg(rgb(colors.muted))
                                     .flex()
                                     .items_end()
                                     .justify_end()
@@ -73,16 +77,17 @@ impl Studio {
                                             .w(px(37.))
                                             .h(px(18.))
                                             .rounded_tl(px(18.))
-                                            .bg(rgb(0x385444)),
+                                            .bg(rgb(colors.on_accent)),
                                     ),
                             )
-                            .child(div().w(px(23.)).h(px(2.)).mx_auto().rounded_full().bg(rgb(
-                                if matches!(preset, StylePreset::Dark | StylePreset::Atmosphere) {
-                                    0xf0f2e8
-                                } else {
-                                    0x7a8076
-                                },
-                            ))),
+                            .child(
+                                div()
+                                    .w(px(23.))
+                                    .h(px(2.))
+                                    .mx_auto()
+                                    .rounded_full()
+                                    .bg(rgb(caption)),
+                            ),
                     ),
             )
             .child(
