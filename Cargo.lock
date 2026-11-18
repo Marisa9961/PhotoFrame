@@ -3823,6 +3823,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-segmentation",
+ "zune-jpeg",
 ]
 
 [[package]]

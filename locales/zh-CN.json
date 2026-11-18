@@ -132,7 +132,7 @@
   "errors.preview_size": "预览尺寸不能为空",
   "errors.jpeg_size": "JPEG 图像尺寸不能为空",
   "errors.jpeg_encode": "Rust JPEG 编码失败",
-  "errors.photo_changed": "读取期间照片尺寸发生变化",
+  "errors.jpeg_dimensions": "JPEG 解码器报告的图像尺寸不一致",
   "errors.jpeg_rgb": "JPEG 预览需要 RGB8 像素",
   "errors.jpeg_pixels": "JPEG 预览像素尺寸无效",
   "errors.output_duplicates": "同名输出过多，请选择其他目录",

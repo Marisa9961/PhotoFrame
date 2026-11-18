@@ -12,6 +12,7 @@ pub use export::{ExportReport, ExportTimings, encode_jpeg, export, export_profil
 pub(crate) use layout::export_layout;
 pub use layout::{Layout, layout};
 pub use photo::{Photo, load, load_preview};
+pub(crate) use photo::{input_info, validate_input_size};
 pub use preview::PreviewCache;
 
 use crate::settings::RenderSettings;
@@ -58,7 +59,6 @@ pub struct ComposeTimings {
 pub struct Engine {
     captions: caption::CaptionRenderer,
     timings: ComposeTimings,
-    jpeg: export::JpegEncoder,
     preview_base: Option<preview::CachedBase>,
 }
 impl Engine {

@@ -132,7 +132,7 @@
   "errors.preview_size": "Preview dimensions must be greater than zero",
   "errors.jpeg_size": "JPEG dimensions must be greater than zero",
   "errors.jpeg_encode": "Rust JPEG encoding failed",
-  "errors.photo_changed": "Photo dimensions changed while reading",
+  "errors.jpeg_dimensions": "JPEG decoders reported different dimensions",
   "errors.jpeg_rgb": "JPEG preview requires RGB8 pixels",
   "errors.jpeg_pixels": "Invalid JPEG preview pixel dimensions",
   "errors.output_duplicates": "Too many duplicate names. Choose another folder.",

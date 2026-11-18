@@ -3,6 +3,7 @@ use crate::settings::{Format, RenderSettings};
 use crate::tr;
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, RgbImage, RgbaImage};
+use libjpeg_turbo_rs::PixelFormat;
 use std::{
     fs::OpenOptions,
     io::BufWriter,
@@ -69,7 +70,7 @@ pub fn export_profiled(
             let mut writer = BufWriter::new(file);
             match settings.format {
                 Format::Jpeg => {
-                    let encoded = engine.jpeg.encode_rgba(image, settings.quality)?;
+                    let encoded = encode_jpeg_rgba(&image, settings.quality)?;
                     timings.jpeg_encodes = 1;
                     std::io::Write::write_all(&mut writer, &encoded)?;
                 }
@@ -93,58 +94,42 @@ pub fn export_profiled(
 }
 
 /// Encode once at the requested quality, preserving the supplied dimensions.
-pub fn encode_jpeg(image: image::RgbImage, quality: u8) -> Result<Vec<u8>> {
-    JpegEncoder::default().encode_rgb(image, quality)
+pub fn encode_jpeg(image: RgbImage, quality: u8) -> Result<Vec<u8>> {
+    encode_jpeg_pixels(
+        image.as_raw(),
+        image.dimensions(),
+        PixelFormat::Rgb,
+        quality,
+    )
 }
 pub const fn jpeg_backend() -> &'static str {
     "libjpeg-turbo-rs (pure Rust, 4:4:4)"
 }
 
-#[derive(Default)]
-pub(super) struct JpegEncoder {}
+fn encode_jpeg_rgba(image: &RgbaImage, quality: u8) -> Result<Vec<u8>> {
+    encode_jpeg_pixels(
+        image.as_raw(),
+        image.dimensions(),
+        PixelFormat::Rgba,
+        quality,
+    )
+}
 
-impl JpegEncoder {
-    fn encode_rgba(&mut self, image: RgbaImage, quality: u8) -> Result<Vec<u8>> {
-        self.encode(DynamicImage::ImageRgba8(image), quality)
-    }
-    fn encode_rgb(&mut self, image: RgbImage, quality: u8) -> Result<Vec<u8>> {
-        self.encode(DynamicImage::ImageRgb8(image), quality)
-    }
-    fn encode(&mut self, image: DynamicImage, quality: u8) -> Result<Vec<u8>> {
-        anyhow::ensure!(
-            image.width() > 0 && image.height() > 0,
-            tr!("errors.jpeg_size")
-        );
-        self.compress(&image, quality.clamp(1, 100))
-    }
-
-    fn compress(&mut self, image: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
-        let (pixels, format) = match image {
-            DynamicImage::ImageRgba8(image) => (
-                image.as_raw().as_slice(),
-                libjpeg_turbo_rs::PixelFormat::Rgba,
-            ),
-            DynamicImage::ImageRgb8(image) => (
-                image.as_raw().as_slice(),
-                libjpeg_turbo_rs::PixelFormat::Rgb,
-            ),
-            _ => unreachable!("JPEG encoder accepts RGB8 or RGBA8"),
-        };
-        // Accept RGBA directly, without an intermediate full-size RGB allocation.
-        libjpeg_turbo_rs::Encoder::new(
-            pixels,
-            image.width() as usize,
-            image.height() as usize,
-            format,
-        )
-        .quality(quality)
+fn encode_jpeg_pixels(
+    pixels: &[u8],
+    (width, height): (u32, u32),
+    format: PixelFormat,
+    quality: u8,
+) -> Result<Vec<u8>> {
+    anyhow::ensure!(width > 0 && height > 0, tr!("errors.jpeg_size"));
+    libjpeg_turbo_rs::Encoder::new(pixels, width as usize, height as usize, format)
+        .quality(quality.clamp(1, 100))
         .subsampling(libjpeg_turbo_rs::Subsampling::S444)
         .optimize_huffman(false)
         .progressive(false)
         .arithmetic(false)
         .encode()
         .context(tr!("errors.jpeg_encode"))
-    }
 }
 
 #[cfg(test)]
@@ -177,12 +162,11 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_reuses_encoder_with_baseline_444_requested_quality_and_dimensions() {
-        let mut encoder = JpegEncoder::default();
+    fn jpeg_encodes_baseline_444_with_requested_quality_and_dimensions() {
         for (width, height, quality) in [(127, 83, 85), (19, 41, 70), (96, 65, 95), (127, 83, 85)] {
             let rgba = canvas(width, height);
             let rgb = DynamicImage::ImageRgba8(rgba.clone()).into_rgb8();
-            let bytes = encoder.encode_rgba(rgba, quality).unwrap();
+            let bytes = encode_jpeg_rgba(&rgba, quality).unwrap();
             let header = segment(&bytes, 0xc0); // SOF0: baseline, not progressive.
             assert_eq!(header[0], 8);
             assert_eq!(u16::from_be_bytes([header[1], header[2]]) as u32, height);
@@ -208,18 +192,14 @@ mod tests {
                     .dimensions(),
                 (width, height)
             );
-            let rgb_bytes = encoder.encode_rgb(rgb, quality).unwrap();
+            let rgb_bytes = encode_jpeg(rgb, quality).unwrap();
             assert_eq!(bytes, rgb_bytes, "JPEG encoding discards alpha");
         }
     }
 
     #[test]
     fn jpeg_empty_input_returns_error() {
-        assert!(
-            JpegEncoder::default()
-                .encode_rgb(RgbImage::new(0, 0), 85)
-                .is_err()
-        );
+        assert!(encode_jpeg(RgbImage::new(0, 0), 85).is_err());
     }
 
     #[test]
@@ -231,7 +211,7 @@ mod tests {
                 ((x + y) / 2 % 256) as u8,
             ])
         });
-        let encoded = JpegEncoder::default().encode_rgb(pixels, 85).unwrap();
+        let encoded = encode_jpeg(pixels, 85).unwrap();
         let reference =
             image::load_from_memory(include_bytes!("../../tests/fixtures/baseline-444.jpg"))
                 .unwrap()

@@ -5,7 +5,6 @@ use crate::{
     settings::RenderSettings,
 };
 use anyhow::{Result, anyhow};
-use image::ImageDecoder;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -265,14 +264,11 @@ pub fn start(
 
 /// Conservative working-set estimate, including full input decode and intermediate output buffers.
 pub fn estimate_peak_bytes(path: &Path, settings: &RenderSettings) -> Result<u64> {
-    let decoder = image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder()?;
-    let (w, h) = decoder.dimensions();
+    let ((w, h), bytes_per_pixel) = render::input_info(path)?;
+    render::validate_input_size((w, h))?;
     // Decoding/orientation may retain both the source and a transformed buffer.
-    let input_bytes = u64::from(decoder.color_type().bytes_per_pixel()).max(4) * 2;
+    let input_bytes = u64::from(bytes_per_pixel).max(4) * 2;
     let pixels = u64::from(w) * u64::from(h);
-    anyhow::ensure!(pixels <= 100_000_000, tr!("errors.input_limit"));
     let mut settings = settings.clone();
     settings.normalize();
     let output_pixels = [(w, h), (h, w)]
