@@ -7,23 +7,24 @@ use photo_frame::tr;
 impl Studio {
     pub(in crate::ui) fn style_card(
         &self,
-        index: usize,
+        preset: StylePreset,
         name: impl AsRef<str>,
         description: impl AsRef<str>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let colors = palette(cx);
         let description = description.as_ref().to_owned();
-        let active = StylePreset::ALL.get(index).copied() == self.settings.selected_preset;
+        let active = self.settings.selected_preset == Some(preset);
         let modified = active && self.settings.preset_modified();
         let confirming = modified && self.pending_preset_restore == self.settings.selected_preset;
-        let surround = match index {
-            1 => 0x121a17,
-            2 => 0x4b6550,
-            _ => 0xe5e2d8,
+        let (id, surround) = match preset {
+            StylePreset::Light => ("style-card-light", 0xe5e2d8),
+            StylePreset::Dark => ("style-card-dark", 0x121a17),
+            StylePreset::Atmosphere => ("style-card-atmosphere", 0x4b6550),
+            StylePreset::Polaroid => ("style-card-polaroid", 0xe5e2d8),
         };
         col()
-            .id(("style-card", index))
+            .id(id)
             .flex_1()
             .min_w_0()
             .p_2()
@@ -34,7 +35,7 @@ impl Studio {
             .bg(rgb(if active { colors.control } else { colors.card }))
             .cursor_pointer()
             .hover(|s| s.border_color(rgb(colors.accent)).bg(rgb(colors.control)))
-            .on_click(cx.listener(move |this, _, _, cx| this.command(Command::Preset(index), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.command(Command::Preset(preset), cx)))
             .child(
                 div()
                     .h(px(32.))
@@ -52,8 +53,16 @@ impl Studio {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(if index == 3 { 17. } else { 21. }))
-                                    .rounded(px(if index == 2 { 3. } else { 0. }))
+                                    .h(px(if preset == StylePreset::Polaroid {
+                                        17.
+                                    } else {
+                                        21.
+                                    }))
+                                    .rounded(px(if preset == StylePreset::Atmosphere {
+                                        3.
+                                    } else {
+                                        0.
+                                    }))
                                     .bg(rgb(0x819782))
                                     .flex()
                                     .items_end()
@@ -68,7 +77,7 @@ impl Studio {
                                     ),
                             )
                             .child(div().w(px(23.)).h(px(2.)).mx_auto().rounded_full().bg(rgb(
-                                if index == 1 || index == 2 {
+                                if matches!(preset, StylePreset::Dark | StylePreset::Atmosphere) {
                                     0xf0f2e8
                                 } else {
                                     0x7a8076
@@ -115,21 +124,21 @@ impl Studio {
                     })
                     .when(modified && !confirming, |row| {
                         row.child(self.style_restore_button(
-                            ("restore-style", index),
+                            "restore-style",
                             tr!("presets.restore"),
-                            Command::RequestPresetRestore(index),
+                            Command::RequestPresetRestore(preset),
                             cx,
                         ))
                     })
                     .when(confirming, |row| {
                         row.child(self.style_restore_button(
-                            ("confirm-restore-style", index),
+                            "confirm-restore-style",
                             tr!("presets.confirm_restore"),
-                            Command::ConfirmPresetRestore(index),
+                            Command::ConfirmPresetRestore(preset),
                             cx,
                         ))
                         .child(self.style_restore_button(
-                            ("cancel-restore-style", index),
+                            "cancel-restore-style",
                             tr!("common.cancel"),
                             Command::CancelPresetRestore,
                             cx,
@@ -140,7 +149,7 @@ impl Studio {
 
     fn style_restore_button(
         &self,
-        id: (&'static str, usize),
+        id: &'static str,
         label: String,
         command: Command,
         cx: &Context<Self>,

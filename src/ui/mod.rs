@@ -54,9 +54,9 @@ enum Command {
     Remove,
     Select(usize),
     Expand(PanelSection),
-    Preset(usize),
-    RequestPresetRestore(usize),
-    ConfirmPresetRestore(usize),
+    Preset(StylePreset),
+    RequestPresetRestore(StylePreset),
+    ConfirmPresetRestore(StylePreset),
     CancelPresetRestore,
     Ratio(Ratio),
     Background(Background),
@@ -112,5 +112,4 @@ impl ToggleField {
 enum FileChoice {
     Photos,
     Font,
-    Output,
 }

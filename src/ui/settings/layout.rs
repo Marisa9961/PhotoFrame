@@ -2,7 +2,7 @@ use crate::ui::components::{col, row};
 use crate::ui::theme::palette;
 use crate::ui::{Command, PanelSection, Studio, ToggleField};
 use gpui::{prelude::*, *};
-use photo_frame::settings::{Background, Ratio, StyleNumber};
+use photo_frame::settings::{Background, Ratio, StyleNumber, StylePreset};
 use photo_frame::tr;
 impl Studio {
     pub(in crate::ui) fn layout_panel(&self, cx: &Context<Self>) -> AnyElement {
@@ -27,13 +27,13 @@ impl Studio {
                             row()
                                 .gap_2()
                                 .child(self.style_card(
-                                    2,
+                                    StylePreset::Atmosphere,
                                     tr!("presets.atmosphere"),
                                     tr!("presets.atmosphere_hint"),
                                     cx,
                                 ))
                                 .child(self.style_card(
-                                    0,
+                                    StylePreset::Light,
                                     tr!("presets.light"),
                                     tr!("presets.light_hint"),
                                     cx,
@@ -43,13 +43,13 @@ impl Studio {
                             row()
                                 .gap_2()
                                 .child(self.style_card(
-                                    1,
+                                    StylePreset::Dark,
                                     tr!("presets.dark"),
                                     tr!("presets.dark_hint"),
                                     cx,
                                 ))
                                 .child(self.style_card(
-                                    3,
+                                    StylePreset::Polaroid,
                                     tr!("presets.polaroid"),
                                     tr!("presets.polaroid_hint"),
                                     cx,

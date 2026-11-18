@@ -7,6 +7,7 @@ pub(crate) use input::init;
 pub(super) use input::{Changed, TextInput};
 
 use gpui::{prelude::*, *};
+use std::sync::Arc;
 
 pub(super) fn col() -> Div {
     div().flex().flex_col()
@@ -14,6 +15,14 @@ pub(super) fn col() -> Div {
 pub(super) fn row() -> Div {
     div().flex().flex_row().items_center()
 }
+
+pub(super) fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
 impl Palette {
     pub(super) fn section(&self, text: impl AsRef<str>) -> Div {
         div()

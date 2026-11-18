@@ -3,9 +3,10 @@ mod view;
 mod viewport;
 
 use crate::ui::Studio;
+use crate::ui::components::render_image;
 use anyhow::Result;
 use display::PreviewDisplay;
-use gpui::{Context, RenderImage, Task, Timer};
+use gpui::{Context, Task, Timer};
 use photo_frame::{
     render::{Engine, PreviewCache},
     settings::RenderSettings,
@@ -101,22 +102,15 @@ impl PreviewCoordinator {
                         state.photos.retain(&paths);
                         state.sources = paths;
                     }
-                    let Some(mut pixels) = worker_request.run(
+                    let pixels = worker_request.run(
                         || state.photos.load(&path, target.0.max(target.1)),
                         |photo| {
                             state
                                 .engine
                                 .compose_cached_preview(&photo, &settings, target)
                         },
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    for pixel in pixels.pixels_mut() {
-                        pixel.0.swap(0, 2);
-                    }
-                    let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
-                    Ok::<_, anyhow::Error>(Some(image))
+                    )?;
+                    Ok::<_, anyhow::Error>(pixels.map(render_image))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

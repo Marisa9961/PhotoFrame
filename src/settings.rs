@@ -138,6 +138,11 @@ impl ExportNumber {
     pub fn adjust(self, value: u32, delta: i32) -> u32 {
         self.clamp(value.saturating_add_signed(delta))
     }
+
+    pub fn normalize_limits(quality: &mut u8, max_edge: &mut u32) {
+        *quality = Self::Quality.clamp(u32::from(*quality)) as u8;
+        *max_edge = Self::MaxEdge.clamp(*max_edge);
+    }
 }
 
 /// Parameters consumed by rendering and batch workers, without preference history.
@@ -158,8 +163,7 @@ impl Default for RenderSettings {
 impl RenderSettings {
     pub fn normalize(&mut self) {
         self.style.normalize();
-        self.quality = ExportNumber::Quality.clamp(u32::from(self.quality)) as u8;
-        self.max_edge = ExportNumber::MaxEdge.clamp(self.max_edge);
+        ExportNumber::normalize_limits(&mut self.quality, &mut self.max_edge);
     }
 }
 
@@ -225,6 +229,15 @@ impl Default for StyleSettings {
 }
 
 impl StyleSettings {
+    pub fn set_background_color(&mut self, color: [u8; 3]) {
+        self.color = color;
+        self.text_color = if color.into_iter().map(u32::from).sum::<u32>() > 384 {
+            [45, 45, 43]
+        } else {
+            [244, 244, 240]
+        };
+    }
+
     fn preset(preset: StylePreset) -> Self {
         let mut settings = Self::default();
         if preset != StylePreset::Atmosphere {
@@ -418,8 +431,7 @@ impl Settings {
     }
     pub fn normalize(&mut self) {
         self.style.normalize();
-        self.quality = ExportNumber::Quality.clamp(u32::from(self.quality)) as u8;
-        self.max_edge = ExportNumber::MaxEdge.clamp(self.max_edge);
+        ExportNumber::normalize_limits(&mut self.quality, &mut self.max_edge);
     }
     pub fn config_path() -> PathBuf {
         std::env::var_os("APPDATA")
@@ -539,6 +551,17 @@ impl Format {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_background_color_updates_caption_contrast() {
+        let mut style = StyleSettings::default();
+        style.set_background_color([129, 128, 128]);
+        assert_eq!(style.color, [129, 128, 128]);
+        assert_eq!(style.text_color, [45, 45, 43]);
+        style.set_background_color([128, 128, 128]);
+        assert_eq!(style.color, [128, 128, 128]);
+        assert_eq!(style.text_color, [244, 244, 240]);
+    }
 
     #[test]
     fn numeric_edits_detach_legacy_margins_and_saturate_without_overflow() {

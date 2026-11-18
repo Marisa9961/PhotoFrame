@@ -8,7 +8,7 @@ use crate::ui::{
     settings::SettingsDialog,
 };
 use gpui::{prelude::*, *};
-use photo_frame::settings::{Settings, StyleNumber, StylePreset};
+use photo_frame::settings::{Settings, StyleNumber};
 use photo_frame::tr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,16 +32,19 @@ impl Studio {
         let template_name = cx.new(|cx| TextInput::new(tr!("text.templates"), cx));
         let title_subscription = cx.subscribe(&title_input, |this, input, _: &Changed, cx| {
             this.settings.style.title = input.read(cx).value();
+            this.pending_preset_restore = None;
             this.refresh(PreviewTrigger::Input, cx);
         });
         let subtitle_subscription =
             cx.subscribe(&subtitle_input, |this, input, _: &Changed, cx| {
                 this.settings.style.subtitle = input.read(cx).value();
+                this.pending_preset_restore = None;
                 this.refresh(PreviewTrigger::Input, cx);
             });
         let subscription = cx.subscribe(&color_input, |this, input, _: &Changed, cx| {
             if let Some(color) = parse_color(&input.read(cx).value()) {
-                this.settings.style.color = color;
+                this.settings.style.set_background_color(color);
+                this.pending_preset_restore = None;
                 this.refresh(PreviewTrigger::Input, cx);
             } else {
                 this.status = tr!("errors.color");
@@ -153,64 +156,41 @@ impl Studio {
     }
     pub(super) fn choose(&mut self, kind: FileChoice, cx: &mut Context<Self>) {
         let response = cx.prompt_for_paths(PathPromptOptions {
-            files: kind != FileChoice::Output,
-            directories: kind == FileChoice::Output,
+            files: true,
+            directories: false,
             multiple: kind == FileChoice::Photos,
             prompt: Some(
                 match kind {
                     FileChoice::Photos => tr!("prompts.photos"),
                     FileChoice::Font => tr!("prompts.font"),
-                    FileChoice::Output => tr!("prompts.output"),
                 }
                 .into(),
             ),
         });
         cx.spawn(async move |this, cx| match response.await {
             Ok(Ok(Some(paths))) => {
-                let _ = this.update(cx, |this, cx| {
-                    if kind == FileChoice::Photos {
-                        this.add(paths, cx);
-                        return;
-                    }
-                    if let Some(path) = paths.into_iter().next() {
-                        match kind {
-                            FileChoice::Font => this.settings.style.font = Some(path),
-                            FileChoice::Output => this.settings.output = Some(path),
-                            FileChoice::Photos => unreachable!("Photo imports are handled above"),
+                let _ = this.update(cx, |this, cx| match kind {
+                    FileChoice::Photos => this.add(paths, cx),
+                    FileChoice::Font => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.settings.style.font = Some(path);
+                            this.pending_preset_restore = None;
+                            this.refresh(PreviewTrigger::Immediate, cx);
                         }
-                        if kind == FileChoice::Output {
-                            if let Some(all) = this.exports.pending_scope.take() {
-                                this.export(all, cx);
-                            }
-                            cx.notify();
-                            return;
-                        }
-                        this.refresh(PreviewTrigger::Immediate, cx);
                     }
                 });
             }
             Ok(Err(e)) => {
                 let _ = this.update(cx, |this, cx| {
                     this.status = tr!("errors.choose_file", error = e);
-                    if kind == FileChoice::Output {
-                        this.exports.pending_scope = None;
-                    }
                     cx.notify();
                 });
             }
-            _ => {
-                let _ = this.update(cx, |this, cx| {
-                    if kind == FileChoice::Output {
-                        this.exports.pending_scope = None;
-                    }
-                    cx.notify();
-                });
-            }
+            _ => {}
         })
         .detach();
     }
     pub(super) fn refresh(&mut self, trigger: PreviewTrigger, cx: &mut Context<Self>) {
-        self.pending_preset_restore = None;
         self.preview.refresh(
             self.photos.get(self.selected).cloned(),
             self.photos.clone(),
@@ -242,27 +222,6 @@ impl Studio {
             cx.new(|cx| SettingsDialog::new(parent, self.settings.language, previous_focus, cx));
         window.focus(&dialog.read(cx).focus_handle);
         self.settings_dialog = Some(dialog);
-        cx.notify();
-    }
-    pub(super) fn export(&mut self, all: bool, cx: &mut Context<Self>) {
-        if self.exports.is_running() || self.photos.is_empty() {
-            return;
-        }
-        let Some(output) = self.settings.output.clone() else {
-            self.status = tr!("status.choose_output");
-            self.exports.pending_scope = Some(all);
-            self.choose(FileChoice::Output, cx);
-            cx.notify();
-            return;
-        };
-        let paths = if all {
-            self.photos.as_ref().clone()
-        } else {
-            vec![self.photos[self.selected].clone()]
-        };
-        self.status = tr!("status.export_start", total = paths.len());
-        self.exports
-            .start(paths, output, self.settings.render_settings(), cx);
         cx.notify();
     }
     pub(super) fn command(&mut self, command: Command, cx: &mut Context<Self>) {
@@ -318,14 +277,9 @@ impl Studio {
             Command::Ratio(ratio) => self.settings.style.ratio = ratio,
             Command::Background(bg) => self.settings.style.background = bg,
             Command::Color(color) => {
-                self.settings.style.color = color;
-                self.settings.style.text_color =
-                    if color.iter().map(|v| u32::from(*v)).sum::<u32>() > 384 {
-                        [45, 45, 43]
-                    } else {
-                        [244, 244, 240]
-                    };
-                self.sync_inputs(cx);
+                self.settings.style.set_background_color(color);
+                self.color_input
+                    .update(cx, |input, cx| input.set(&hex(color), cx));
             }
             Command::Font(family) => {
                 self.settings.style.font = None;
@@ -395,33 +349,27 @@ impl Studio {
                 cx.notify();
                 return;
             }
-            Command::Preset(index) => {
-                if let Some(preset) = StylePreset::ALL.get(index).copied() {
-                    if self.settings.selected_preset == Some(preset) {
-                        cx.notify();
-                        return;
-                    }
-                    self.settings.switch_preset(preset);
-                    self.sync_inputs(cx);
+            Command::Preset(preset) => {
+                if self.settings.selected_preset == Some(preset) {
+                    cx.notify();
+                    return;
                 }
+                self.settings.switch_preset(preset);
+                self.sync_inputs(cx);
             }
-            Command::RequestPresetRestore(index) => {
-                if let Some(preset) = StylePreset::ALL.get(index).copied()
-                    && self.settings.selected_preset == Some(preset)
-                    && self.settings.preset_modified()
+            Command::RequestPresetRestore(preset) => {
+                if self.settings.selected_preset == Some(preset) && self.settings.preset_modified()
                 {
                     self.pending_preset_restore = Some(preset);
                 }
                 cx.notify();
                 return;
             }
-            Command::ConfirmPresetRestore(index) => {
-                let preset = StylePreset::ALL.get(index).copied();
-                if let Some(preset) = preset.filter(|preset| {
-                    pending_restore == Some(*preset)
-                        && self.settings.selected_preset == Some(*preset)
-                        && self.settings.preset_modified()
-                }) {
+            Command::ConfirmPresetRestore(preset) => {
+                if pending_restore == Some(preset)
+                    && self.settings.selected_preset == Some(preset)
+                    && self.settings.preset_modified()
+                {
                     self.settings.restore_preset(preset);
                     self.sync_inputs(cx);
                 } else {

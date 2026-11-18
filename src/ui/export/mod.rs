@@ -23,7 +23,6 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct ExportSession {
-    pub pending_scope: Option<bool>,
     running: bool,
     progress: (usize, usize),
     failures: Vec<String>,
@@ -53,7 +52,6 @@ impl ExportSession {
         self.cancel();
         self.task = None;
         self.cancel = Arc::new(AtomicBool::new(false));
-        self.pending_scope = None;
         self.running = true;
         self.progress = (0, total);
         self.failures.clear();
@@ -212,6 +210,21 @@ impl Drop for ExportSession {
 }
 
 impl Studio {
+    pub(super) fn export(&mut self, all: bool, output: PathBuf, cx: &mut Context<Self>) {
+        if self.exports.is_running() || self.photos.is_empty() {
+            return;
+        }
+        let paths = if all {
+            self.photos.as_ref().clone()
+        } else {
+            vec![self.photos[self.selected].clone()]
+        };
+        self.status = tr!("status.export_start", total = paths.len());
+        self.exports
+            .start(paths, output, self.settings.render_settings(), cx);
+        cx.notify();
+    }
+
     pub(super) fn export_panel(&self, cx: &Context<Self>) -> AnyElement {
         let colors = palette(cx);
         col()

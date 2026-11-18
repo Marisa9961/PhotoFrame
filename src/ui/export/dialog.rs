@@ -106,9 +106,10 @@ impl ExportDialog {
                 if start && (self.count == 0 || self.settings.output.is_none()) {
                     return;
                 }
-                self.settings.quality =
-                    ExportNumber::Quality.clamp(u32::from(self.settings.quality)) as u8;
-                self.settings.max_edge = ExportNumber::MaxEdge.clamp(self.settings.max_edge);
+                ExportNumber::normalize_limits(
+                    &mut self.settings.quality,
+                    &mut self.settings.max_edge,
+                );
                 let draft = self.settings.clone();
                 let all = self.all;
                 let result = self.parent.update(cx, |parent, cx| {
@@ -116,9 +117,9 @@ impl ExportDialog {
                     parent.settings.format = draft.format;
                     parent.settings.quality = draft.quality;
                     parent.settings.max_edge = draft.max_edge;
-                    parent.settings.output = draft.output;
-                    if start {
-                        parent.export(all, cx);
+                    parent.settings.output = draft.output.clone();
+                    if let Some(output) = draft.output.filter(|_| start) {
+                        parent.export(all, output, cx);
                     } else {
                         parent.status = tr!("export.applied");
                         cx.notify();
