@@ -2,7 +2,7 @@ use super::{ComposeTimings, Engine, load};
 use crate::settings::{Format, RenderSettings};
 use crate::tr;
 use anyhow::{Context, Result, bail};
-use image::{DynamicImage, RgbImage, RgbaImage};
+use image::{ImageEncoder, RgbImage, RgbaImage};
 use libjpeg_turbo_rs::PixelFormat;
 use std::{
     fs::OpenOptions,
@@ -74,10 +74,8 @@ pub fn export_profiled(
                     timings.jpeg_encodes = 1;
                     std::io::Write::write_all(&mut writer, &encoded)?;
                 }
-                Format::Png => DynamicImage::ImageRgba8(image)
-                    .write_to(&mut writer, image::ImageFormat::Png)?,
-                Format::Webp => DynamicImage::ImageRgba8(image)
-                    .write_to(&mut writer, image::ImageFormat::WebP)?,
+                Format::Png => write_png(&image, &mut writer)?,
+                Format::Webp => write_webp(&image, &mut writer)?,
             }
             std::io::Write::flush(&mut writer)?;
             Ok(())
@@ -104,6 +102,70 @@ pub fn encode_jpeg(image: RgbImage, quality: u8) -> Result<Vec<u8>> {
 }
 pub const fn jpeg_backend() -> &'static str {
     "libjpeg-turbo-rs (pure Rust, 4:4:4)"
+}
+
+fn is_opaque(image: &RgbaImage) -> bool {
+    image
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|px| px[3] == 255)
+}
+
+fn rgba_to_rgb(image: &RgbaImage) -> RgbImage {
+    let mut rgb = Vec::with_capacity((image.width() as usize) * (image.height() as usize) * 3);
+    for px in image.as_raw().as_chunks::<4>().0 {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    RgbImage::from_raw(image.width(), image.height(), rgb)
+        .expect("RGB buffer length matches RGBA image dimensions")
+}
+
+fn write_png(image: &RgbaImage, writer: impl std::io::Write) -> Result<()> {
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        writer,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Sub,
+    );
+    if is_opaque(image) {
+        let rgb = rgba_to_rgb(image);
+        encoder.write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )?;
+    } else {
+        encoder.write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
+    }
+    Ok(())
+}
+
+fn write_webp(image: &RgbaImage, writer: impl std::io::Write) -> Result<()> {
+    let encoder = image::codecs::webp::WebPEncoder::new_lossless(writer);
+    if is_opaque(image) {
+        let rgb = rgba_to_rgb(image);
+        encoder.write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )?;
+    } else {
+        encoder.write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
+    }
+    Ok(())
 }
 
 fn encode_jpeg_rgba(image: &RgbaImage, quality: u8) -> Result<Vec<u8>> {
@@ -135,6 +197,7 @@ fn encode_jpeg_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::DynamicImage;
 
     fn canvas(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_fn(width, height, |x, y| {
@@ -224,5 +287,56 @@ mod tests {
             .map(|(a, b)| u64::from(a.abs_diff(*b)))
             .sum();
         assert!(error as f64 / (reference.as_raw().len() as f64) < 1.0);
+    }
+
+    #[test]
+    fn opaque_png_and_webp_strip_alpha_and_round_trip_losslessly() {
+        let image = RgbaImage::from_fn(73, 47, |x, y| {
+            image::Rgba([
+                (x * 7 % 256) as u8,
+                (y * 11 % 256) as u8,
+                ((x + y * 3) % 256) as u8,
+                255,
+            ])
+        });
+        let expected_rgb = rgba_to_rgb(&image);
+
+        let mut png = Vec::new();
+        write_png(&image, &mut png).unwrap();
+        let decoded_png =
+            image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+        assert_eq!(decoded_png.color(), image::ColorType::Rgb8);
+        assert_eq!(decoded_png.into_rgb8(), expected_rgb);
+
+        let mut webp = Vec::new();
+        write_webp(&image, &mut webp).unwrap();
+        let decoded_webp =
+            image::load_from_memory_with_format(&webp, image::ImageFormat::WebP).unwrap();
+        assert_eq!(decoded_webp.into_rgb8(), expected_rgb);
+    }
+
+    #[test]
+    fn translucent_png_and_webp_preserve_alpha_channel() {
+        let image = RgbaImage::from_fn(61, 39, |x, y| {
+            image::Rgba([
+                (x * 5 % 256) as u8,
+                (y * 9 % 256) as u8,
+                ((x + y) % 256) as u8,
+                if x == 30 && y == 19 { 128 } else { 255 },
+            ])
+        });
+
+        let mut png = Vec::new();
+        write_png(&image, &mut png).unwrap();
+        let decoded_png =
+            image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+        assert_eq!(decoded_png.color(), image::ColorType::Rgba8);
+        assert_eq!(decoded_png.into_rgba8(), image);
+
+        let mut webp = Vec::new();
+        write_webp(&image, &mut webp).unwrap();
+        let decoded_webp =
+            image::load_from_memory_with_format(&webp, image::ImageFormat::WebP).unwrap();
+        assert_eq!(decoded_webp.into_rgba8(), image);
     }
 }

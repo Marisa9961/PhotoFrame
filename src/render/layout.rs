@@ -42,24 +42,10 @@ pub fn layout(w: u32, h: u32, s: &RenderSettings) -> Layout {
     }
 }
 
-/// Shared by export rendering and its memory estimate; settings must be normalized.
-pub(crate) fn export_layout(w: u32, h: u32, s: &RenderSettings) -> Layout {
-    let initial = layout(w, h, s);
-    if s.max_edge == 0 {
-        return initial;
-    }
-    let scale = (s.max_edge as f64 / initial.width.max(initial.height) as f64).min(1.);
-    layout(
-        (w as f64 * scale).round().max(1.) as u32,
-        (h as f64 * scale).round().max(1.) as u32,
-        s,
-    )
-}
-
-/// Choose integer photo dimensions whose rounded margins fit the actual viewport.
+/// Choose integer photo dimensions whose rounded margins fit inside `bounds`.
 /// Doing this before rasterization avoids resizing a finished canvas for a 1 px excess.
-pub(super) fn preview_layout(w: u32, h: u32, s: &RenderSettings, viewport: (u32, u32)) -> Layout {
-    let fits = |layout: &Layout| layout.width <= viewport.0 && layout.height <= viewport.1;
+fn fit_layout(w: u32, h: u32, s: &RenderSettings, bounds: (u32, u32)) -> Layout {
+    let fits = |layout: &Layout| layout.width <= bounds.0 && layout.height <= bounds.1;
     let full = layout(w, h, s);
     if fits(&full) {
         return full;
@@ -83,6 +69,20 @@ pub(super) fn preview_layout(w: u32, h: u32, s: &RenderSettings, viewport: (u32,
             high = middle - 1;
         }
     }
-    // A viewport smaller than even a 1 px photo plus its frame uses the tiny-image fallback.
+    // Bounds smaller than even a 1 px photo plus its frame use the tiny-image fallback.
     at_edge(low)
+}
+
+/// Shared by export rendering and its memory estimate; settings must be normalized.
+pub(crate) fn export_layout(w: u32, h: u32, s: &RenderSettings) -> Layout {
+    if s.max_edge == 0 {
+        return layout(w, h, s);
+    }
+    fit_layout(w, h, s, (s.max_edge, s.max_edge))
+}
+
+/// Choose integer photo dimensions whose rounded margins fit the actual viewport.
+/// Doing this before rasterization avoids resizing a finished canvas for a 1 px excess.
+pub(super) fn preview_layout(w: u32, h: u32, s: &RenderSettings, viewport: (u32, u32)) -> Layout {
+    fit_layout(w, h, s, viewport)
 }

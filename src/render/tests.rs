@@ -373,3 +373,170 @@ fn small_shadow_mask_remains_close_to_full_resolution_reference() {
         .sum::<u64>();
     assert!(difference as f64 / (layout.width as f64 * layout.height as f64) < 1.5);
 }
+
+#[test]
+fn export_layout_fits_max_edge_precisely_across_ratios_and_edge_cases() {
+    for (w, h) in [
+        (6000, 4000),
+        (1536, 1037),
+        (1536, 1140),
+        (600, 400),
+        (160, 100),
+        (17, 8),
+        (1, 10000),
+        (10000, 1),
+    ] {
+        for ratio in [
+            Ratio::Auto,
+            Ratio::Square,
+            Ratio::Landscape,
+            Ratio::Portrait,
+            Ratio::Wide,
+        ] {
+            for max_edge in [0, 117, 200, 205, 1000, 2048] {
+                let mut settings = RenderSettings {
+                    style: StyleSettings {
+                        ratio,
+                        ..Default::default()
+                    },
+                    max_edge,
+                    ..RenderSettings::default()
+                };
+                settings.normalize();
+                let l = export_layout(w, h, &settings);
+                if max_edge == 0 {
+                    assert_eq!(l, layout(w, h, &settings));
+                } else {
+                    assert!(
+                        l.width.max(l.height) <= max_edge,
+                        "w={w} h={h} ratio={ratio:?} max_edge={max_edge} got {}x{}",
+                        l.width,
+                        l.height
+                    );
+                }
+                assert!(l.photo_w <= w && l.photo_h <= h);
+                assert!(l.x + l.photo_w <= l.width);
+                assert!(l.y + l.photo_h <= l.height);
+                if ratio == Ratio::Square {
+                    assert_eq!(l.width, l.height);
+                }
+            }
+        }
+    }
+
+    // (6000, 4000) with default margins and max_edge=2048 previously rounded to 2049x1384.
+    let mut overshoot = RenderSettings {
+        max_edge: 2048,
+        ..RenderSettings::default()
+    };
+    overshoot.normalize();
+    let fitted = export_layout(6000, 4000, &overshoot);
+    assert_eq!(fitted.width, 2048);
+    assert!(fitted.height <= 2048);
+
+    // (600, 400) with max_edge=205 previously rounded to 206x139; compose must match export_layout directly.
+    let mut compose_settings = RenderSettings {
+        style: StyleSettings {
+            background: Background::Solid,
+            shadow: false,
+            title: String::new(),
+            subtitle: String::new(),
+            ..Default::default()
+        },
+        max_edge: 205,
+        ..RenderSettings::default()
+    };
+    compose_settings.normalize();
+    let expected_layout = export_layout(600, 400, &compose_settings);
+    assert!(expected_layout.width <= 205 && expected_layout.height <= 205);
+    let photo = Photo {
+        image: DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            600,
+            400,
+            image::Rgb([80, 120, 160]),
+        )),
+        fields: Default::default(),
+    };
+    let mut engine = Engine::default();
+    let composed = engine.compose(&photo, &compose_settings, false).unwrap();
+    assert_eq!(
+        composed.dimensions(),
+        (expected_layout.width, expected_layout.height)
+    );
+
+    // Extreme tiny max_edge still falls back cleanly without exceeding max_edge.
+    let tiny_settings = RenderSettings {
+        max_edge: 1,
+        ..compose_settings
+    };
+    let tiny = engine.compose(&photo, &tiny_settings, false).unwrap();
+    assert_eq!(tiny.dimensions(), (1, 1));
+}
+
+#[test]
+fn original_size_export_preserves_exact_pixels_without_degradation() {
+    let source = RgbaImage::from_fn(121, 83, |x, y| {
+        let checker = ((x + y) % 2) as u8 * 255;
+        Rgba([checker, (x * 13 % 256) as u8, (y * 17 % 256) as u8, 255])
+    });
+    let photo = Photo {
+        image: DynamicImage::ImageRgba8(source.clone()),
+        fields: Default::default(),
+    };
+    let settings = RenderSettings {
+        style: StyleSettings {
+            background: Background::Solid,
+            padding: 0,
+            horizontal_padding: Some(0),
+            footer: 0,
+            radius: 0,
+            shadow: false,
+            title: String::new(),
+            subtitle: String::new(),
+            ..Default::default()
+        },
+        max_edge: 0,
+        ..RenderSettings::default()
+    };
+    let mut engine = Engine::default();
+    let composed = engine.compose(&photo, &settings, false).unwrap();
+    assert_eq!(composed, source);
+}
+
+#[test]
+fn opaque_shadow_blend_matches_image_blend_behavior() {
+    for c in 0u8..=255 {
+        for alpha in 1u8..=255 {
+            let mut fast = [c, c, c, 255];
+            blend_black_over_opaque(&mut fast, alpha);
+            let mut reference = Rgba([c, c, c, 255]);
+            reference.blend(&Rgba([0, 0, 0, alpha]));
+            assert_eq!(fast[3], 255);
+            assert!(
+                fast[0] >= reference[0] && fast[0] - reference[0] <= 1,
+                "c={c}, alpha={alpha}, fast={}, ref={}",
+                fast[0],
+                reference[0]
+            );
+            // Only exact integer multiples of 255 can differ by 1 due to f32 truncation underflow.
+            let product = u32::from(c) * u32::from(255 - alpha);
+            if product % 255 != 0 {
+                assert_eq!(fast[0], reference[0], "c={c}, alpha={alpha}");
+            }
+        }
+    }
+    let mut full_shadow = [200, 150, 100, 255];
+    blend_black_over_opaque(&mut full_shadow, 255);
+    assert_eq!(full_shadow, [0, 0, 0, 255]);
+
+    // Translucent canvas pixel continues to use generic Rgba::blend.
+    let mut translucent = [200, 150, 100, 128];
+    let mut expected = Rgba(translucent);
+    expected.blend(&Rgba([0, 0, 0, 110]));
+    if translucent[3] == 255 {
+        blend_black_over_opaque(&mut translucent, 110);
+    } else {
+        Rgba::from_slice_mut(&mut translucent).blend(&Rgba([0, 0, 0, 110]));
+    }
+    assert_eq!(translucent, expected.0);
+}

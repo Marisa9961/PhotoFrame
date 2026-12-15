@@ -64,10 +64,14 @@ fn prepare_with_pool(
 ) -> Layers {
     let foreground = || {
         timed(|| {
-            photo
-                .image
-                .resize_exact(l.photo_w, l.photo_h, imageops::FilterType::Lanczos3)
-                .to_rgba8()
+            if photo.image.width() == l.photo_w && photo.image.height() == l.photo_h {
+                photo.image.to_rgba8()
+            } else {
+                photo
+                    .image
+                    .resize_exact(l.photo_w, l.photo_h, imageops::FilterType::Lanczos3)
+                    .to_rgba8()
+            }
         })
     };
     let background = || timed(|| background(photo, s, l));
@@ -115,16 +119,20 @@ fn background(photo: &Photo, s: &RenderSettings, l: &Layout) -> RgbaImage {
                 (l.height as f32 * bg_scale).max(1.) as u32,
                 imageops::FilterType::Triangle,
             );
-            let bg = bg.blur(s.style.blur as f32 * 0.25);
-            let mut bg = bg
-                .resize_exact(l.width, l.height, imageops::FilterType::Triangle)
-                .to_rgba8();
-            for pixel in bg.pixels_mut() {
-                for channel in &mut pixel.0[..3] {
-                    *channel = (u32::from(*channel) * (100 - s.style.background_dim) / 100) as u8;
+            let mut bg = bg.blur(s.style.blur as f32 * 0.25).to_rgba8();
+            if s.style.background_dim > 0 {
+                let keep = 100u32.saturating_sub(s.style.background_dim);
+                for pixel in bg.pixels_mut() {
+                    for channel in &mut pixel.0[..3] {
+                        *channel = (u32::from(*channel) * keep / 100) as u8;
+                    }
                 }
             }
-            bg
+            if bg.width() == l.width && bg.height() == l.height {
+                bg
+            } else {
+                imageops::resize(&bg, l.width, l.height, imageops::FilterType::Triangle)
+            }
         }
     }
 }
@@ -163,6 +171,75 @@ mod tests {
                     assert_eq!(parallel.shadow, serial.shadow);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn original_size_foreground_preserves_exact_pixels_without_resampling() {
+        let rgb = image::RgbImage::from_fn(97, 63, |x, y| {
+            let hi = ((x + y) % 2) as u8 * 255;
+            image::Rgb([hi, (x * 7 % 256) as u8, (y * 11 % 256) as u8])
+        });
+        let rgba = RgbaImage::from_fn(97, 63, |x, y| {
+            let hi = ((x + y) % 2) as u8 * 255;
+            Rgba([
+                hi,
+                (x * 7 % 256) as u8,
+                (y * 11 % 256) as u8,
+                ((x * 3 + y * 5) % 256) as u8,
+            ])
+        });
+        let settings = RenderSettings {
+            style: StyleSettings {
+                background: Background::Solid,
+                shadow: false,
+                ..Default::default()
+            },
+            ..RenderSettings::default()
+        };
+        let layout = super::super::layout(97, 63, &settings);
+        for image in [DynamicImage::ImageRgb8(rgb), DynamicImage::ImageRgba8(rgba)] {
+            let expected = image.to_rgba8();
+            let photo = Photo {
+                image,
+                fields: Default::default(),
+            };
+            let layers = prepare_with_pool(&photo, &settings, &layout, None);
+            assert_eq!(layers.foreground, expected);
+        }
+    }
+
+    #[test]
+    fn blur_background_dims_before_upscaling_and_preserves_uniform_color() {
+        let photo = Photo {
+            image: DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+                800,
+                600,
+                Rgba([180, 100, 60, 255]),
+            )),
+            fields: Default::default(),
+        };
+        for (dim, expected) in [(0, [180, 100, 60, 255]), (38, [111, 62, 37, 255])] {
+            let settings = RenderSettings {
+                style: StyleSettings {
+                    background: Background::Blur,
+                    background_dim: dim,
+                    shadow: false,
+                    ..Default::default()
+                },
+                ..RenderSettings::default()
+            };
+            let layout = super::super::layout(800, 600, &settings);
+            let layers = prepare_with_pool(&photo, &settings, &layout, None);
+            assert_eq!(layers.canvas.dimensions(), (layout.width, layout.height));
+            assert_eq!(layers.canvas.get_pixel(0, 0).0, expected);
+            assert_eq!(
+                layers
+                    .canvas
+                    .get_pixel(layout.width / 2, layout.height / 2)
+                    .0,
+                expected
+            );
         }
     }
 }

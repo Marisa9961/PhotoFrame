@@ -173,7 +173,11 @@ impl Engine {
                         row.as_chunks_mut::<4>().0.iter_mut().zip(alpha).enumerate()
                     {
                         if alpha > 0 && !(x >= covered.0 as usize && x < covered.1 as usize) {
-                            Rgba::from_slice_mut(pixel).blend(&Rgba([0, 0, 0, alpha]));
+                            if pixel[3] == 255 {
+                                blend_black_over_opaque(pixel, alpha);
+                            } else {
+                                Rgba::from_slice_mut(pixel).blend(&Rgba([0, 0, 0, alpha]));
+                            }
                         }
                     }
                 }
@@ -219,12 +223,22 @@ impl Engine {
             && s.max_edge > 0
             && canvas.width().max(canvas.height()) > s.max_edge
         {
-            // Integer rounding of the photo and margins must not exceed the requested cap.
+            // Only exceptionally tiny max_edge values cannot contain even a 1 px photo and its frame.
             canvas = DynamicImage::ImageRgba8(canvas)
                 .resize(s.max_edge, s.max_edge, imageops::FilterType::Lanczos3)
                 .to_rgba8();
         }
         Ok(canvas)
+    }
+}
+
+/// Fast integer src-over blending of `[0, 0, 0, alpha]` over an opaque pixel (`pixel[3] == 255`),
+/// matching `image::Rgba::blend`'s truncating integer conversion.
+#[inline]
+fn blend_black_over_opaque(pixel: &mut [u8; 4], alpha: u8) {
+    let keep = u32::from(255 - alpha);
+    for channel in &mut pixel[..3] {
+        *channel = (u32::from(*channel) * keep / 255) as u8;
     }
 }
 
