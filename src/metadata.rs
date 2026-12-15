@@ -42,6 +42,9 @@ impl Tiff<'_> {
             u32::from_be_bytes(a)
         })
     }
+    fn i32(&self, n: usize) -> Option<i32> {
+        self.u32(n).map(|v| v as i32)
+    }
     fn ifd(&self, offset: usize, depth: u8, out: &mut BTreeMap<String, String>) {
         if depth > 2 {
             return;
@@ -108,18 +111,30 @@ impl Tiff<'_> {
                 if d == 0 {
                     continue;
                 }
-                let v = n as f64 / d as f64;
-                match key {
-                    "shutter" if v > 0.0 && v < 1.0 => format!("1/{:.0}s", 1.0 / v),
-                    "shutter" => format!("{v:.1}s"),
-                    "aperture" => format!("f/{v:.1}"),
-                    "focal" => format!("{v:.0}mm"),
-                    _ => format!("{v:.1}"),
+                format_rational(key, f64::from(n) / f64::from(d))
+            } else if kind == 10 && count > 0 {
+                let (Some(n), Some(d)) = (self.i32(pos), self.i32(pos + 4)) else {
+                    continue;
+                };
+                if d == 0 {
+                    continue;
                 }
+                format_rational(key, f64::from(n) / f64::from(d))
             } else if kind == 3 && count > 0 {
-                self.u16(pos).unwrap_or(0).to_string()
+                let Some(v) = self.u16(pos) else {
+                    continue;
+                };
+                format_integer(key, i64::from(v))
             } else if kind == 4 && count > 0 {
-                value.to_string()
+                let Some(v) = self.u32(pos) else {
+                    continue;
+                };
+                format_integer(key, i64::from(v))
+            } else if kind == 9 && count > 0 {
+                let Some(v) = self.i32(pos) else {
+                    continue;
+                };
+                format_integer(key, i64::from(v))
             } else {
                 continue;
             };
@@ -127,6 +142,36 @@ impl Tiff<'_> {
                 out.insert(key.to_owned(), text);
             }
         }
+    }
+}
+
+fn format_shutter(v: f64) -> String {
+    if v > 0.0 && v <= 0.5 {
+        format!("1/{:.0}s", 1.0 / v)
+    } else {
+        let rounded = v.round();
+        if (v - rounded).abs() < 0.05 {
+            let whole = if rounded == 0.0 { 0.0 } else { rounded };
+            format!("{whole:.0}s")
+        } else {
+            format!("{v:.1}s")
+        }
+    }
+}
+
+fn format_rational(key: &str, v: f64) -> String {
+    match key {
+        "shutter" => format_shutter(v),
+        "aperture" => format!("f/{v:.1}"),
+        "focal" | "focal35" => format!("{v:.0}mm"),
+        _ => format!("{v:.1}"),
+    }
+}
+
+fn format_integer(key: &str, v: i64) -> String {
+    match key {
+        "focal" | "focal35" => format!("{v}mm"),
+        _ => v.to_string(),
     }
 }
 
@@ -297,5 +342,157 @@ mod tests {
             ),
             "—"
         );
+    }
+
+    fn build_tiff(little: bool, entries: &[(u16, u16, u32, Vec<u8>)]) -> Vec<u8> {
+        let write_u16 = |buf: &mut Vec<u8>, v: u16| {
+            buf.extend_from_slice(&if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            });
+        };
+        let write_u32 = |buf: &mut Vec<u8>, v: u32| {
+            buf.extend_from_slice(&if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            });
+        };
+        let mut out = Vec::new();
+        out.extend_from_slice(if little { b"II" } else { b"MM" });
+        write_u16(&mut out, 42);
+        write_u32(&mut out, 8);
+        write_u16(&mut out, entries.len() as u16);
+        let mut extra = Vec::new();
+        let data_base = 8 + 2 + entries.len() * 12 + 4;
+        for (tag, kind, count, payload) in entries {
+            write_u16(&mut out, *tag);
+            write_u16(&mut out, *kind);
+            write_u32(&mut out, *count);
+            if payload.len() <= 4 {
+                out.extend_from_slice(payload);
+                out.resize(out.len() + (4 - payload.len()), 0);
+            } else {
+                let offset = (data_base + extra.len()) as u32;
+                write_u32(&mut out, offset);
+                extra.extend_from_slice(payload);
+            }
+        }
+        write_u32(&mut out, 0);
+        out.extend_from_slice(&extra);
+        out
+    }
+
+    fn encode_u16(little: bool, v: u16) -> Vec<u8> {
+        if little {
+            v.to_le_bytes().to_vec()
+        } else {
+            v.to_be_bytes().to_vec()
+        }
+    }
+
+    fn encode_u32(little: bool, v: u32) -> Vec<u8> {
+        if little {
+            v.to_le_bytes().to_vec()
+        } else {
+            v.to_be_bytes().to_vec()
+        }
+    }
+
+    fn encode_i32(little: bool, v: i32) -> Vec<u8> {
+        if little {
+            v.to_le_bytes().to_vec()
+        } else {
+            v.to_be_bytes().to_vec()
+        }
+    }
+
+    #[test]
+    fn long_reads_value_at_offset_for_multi_value_fields() {
+        for little in [true, false] {
+            let mut iso_values = encode_u32(little, 800);
+            iso_values.extend_from_slice(&encode_u32(little, 1600));
+            let single_focal = encode_u32(little, 35);
+            let data = build_tiff(
+                little,
+                &[(0x8827, 4, 2, iso_values), (0xa405, 4, 1, single_focal)],
+            );
+            let parsed = parse(&data);
+            assert_eq!(parsed.get("iso").map(String::as_str), Some("800"));
+            assert_eq!(parsed.get("focal35").map(String::as_str), Some("35mm"));
+        }
+    }
+
+    #[test]
+    fn slong_and_srational_parse_in_both_endiannesses() {
+        for little in [true, false] {
+            let mut srational_aperture = encode_i32(little, 28);
+            srational_aperture.extend_from_slice(&encode_i32(little, 10));
+
+            let mut srational_negative = encode_i32(little, -15);
+            srational_negative.extend_from_slice(&encode_i32(little, 10));
+
+            let mut srational_zero_denom = encode_i32(little, 50);
+            srational_zero_denom.extend_from_slice(&encode_i32(little, 0));
+
+            let mut slong_multi = encode_i32(little, -42);
+            slong_multi.extend_from_slice(&encode_i32(little, 99));
+
+            let data = build_tiff(
+                little,
+                &[
+                    (0x829d, 10, 1, srational_aperture),
+                    (0x920a, 10, 1, srational_zero_denom),
+                    (0xa405, 9, 1, encode_i32(little, 50)),
+                    (0x8827, 9, 2, slong_multi),
+                ],
+            );
+            let parsed = parse(&data);
+            assert_eq!(parsed.get("aperture").map(String::as_str), Some("f/2.8"));
+            assert!(!parsed.contains_key("focal"));
+            assert_eq!(parsed.get("focal35").map(String::as_str), Some("50mm"));
+            assert_eq!(parsed.get("iso").map(String::as_str), Some("-42"));
+
+            let neg = build_tiff(little, &[(0x8827, 10, 1, srational_negative)]);
+            assert_eq!(parse(&neg).get("iso").map(String::as_str), Some("-1.5"));
+        }
+    }
+
+    #[test]
+    fn shutter_speeds_format_fractions_and_seconds_cleanly() {
+        let cases = [
+            ((1u32, 125u32), "1/125s"),
+            ((1, 2), "1/2s"),
+            ((3, 5), "0.6s"),
+            ((4, 5), "0.8s"),
+            ((1, 1), "1s"),
+            ((99, 100), "1s"),
+            ((3, 2), "1.5s"),
+            ((2, 1), "2s"),
+        ];
+        for little in [true, false] {
+            for ((num, den), expected) in cases {
+                let mut payload = encode_u32(little, num);
+                payload.extend_from_slice(&encode_u32(little, den));
+                let data = build_tiff(little, &[(0x829a, 5, 1, payload)]);
+                assert_eq!(
+                    parse(&data).get("shutter").map(String::as_str),
+                    Some(expected),
+                    "little={little} {num}/{den}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn focal35_includes_mm_suffix() {
+        for little in [true, false] {
+            let data = build_tiff(little, &[(0xa405, 3, 1, encode_u16(little, 50))]);
+            assert_eq!(
+                parse(&data).get("focal35").map(String::as_str),
+                Some("50mm")
+            );
+        }
     }
 }
