@@ -1,5 +1,5 @@
 use crate::ui::Studio;
-use crate::ui::components::render_image;
+use crate::ui::components::render_dynamic_image;
 use gpui::{Context, RenderImage};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -183,8 +183,8 @@ pub(in crate::ui) fn decode(job: &ThumbnailJob) -> anyhow::Result<Option<Arc<Ren
     if job.is_cancelled() {
         return Ok(None);
     }
-    let pixels = photo.image.thumbnail(240, 120).to_rgba8();
-    let image = render_image(pixels);
+    let pixels = photo.image.thumbnail(240, 120);
+    let image = render_dynamic_image(&pixels);
     Ok((!job.is_cancelled()).then_some(image))
 }
 

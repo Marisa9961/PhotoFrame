@@ -1,12 +1,26 @@
 use super::logo::LogoCache;
-use super::{Layout, Photo};
+use super::{ChannelOrder, ExportCanvas, Layout, Photo};
 use crate::{metadata, settings::RenderSettings, tr};
 use anyhow::{Context, Result};
 use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, Wrap,
 };
-use image::{Pixel, Rgba, RgbaImage, imageops};
+use image::{Pixel, RgbImage, Rgba, RgbaImage, imageops};
 use std::path::{Path, PathBuf};
+
+enum CanvasMut<'a> {
+    Rgba(&'a mut RgbaImage, ChannelOrder),
+    Rgb(&'a mut RgbImage),
+}
+
+impl CanvasMut<'_> {
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Rgba(img, _) => img.dimensions(),
+            Self::Rgb(img) => img.dimensions(),
+        }
+    }
+}
 
 /// Owns font resources and caption/logo layout, independently of base composition.
 pub(super) struct CaptionRenderer {
@@ -60,6 +74,32 @@ impl CaptionRenderer {
         s: &RenderSettings,
         l: &Layout,
         canvas: &mut RgbaImage,
+        order: ChannelOrder,
+    ) -> Result<()> {
+        self.draw_inner(photo, s, l, CanvasMut::Rgba(canvas, order))
+    }
+
+    pub fn draw_export(
+        &mut self,
+        photo: &Photo,
+        s: &RenderSettings,
+        l: &Layout,
+        canvas: &mut ExportCanvas,
+    ) -> Result<()> {
+        match canvas {
+            ExportCanvas::Rgb(rgb) => self.draw_inner(photo, s, l, CanvasMut::Rgb(rgb)),
+            ExportCanvas::Rgba(rgba) => {
+                self.draw_inner(photo, s, l, CanvasMut::Rgba(rgba, ChannelOrder::Rgba))
+            }
+        }
+    }
+
+    fn draw_inner(
+        &mut self,
+        photo: &Photo,
+        s: &RenderSettings,
+        l: &Layout,
+        mut canvas: CanvasMut<'_>,
     ) -> Result<()> {
         if s.style.logo.is_none() {
             self.logo.clear();
@@ -89,12 +129,8 @@ impl CaptionRenderer {
             if let Some(path) = &s.style.logo {
                 let side = (region as f32 * 0.45).max(1.) as u32;
                 let logo = self.logo.image(path, (side.min(w / 4).max(1), side))?;
-                imageops::overlay(
-                    canvas,
-                    logo.as_ref(),
-                    left as i64,
-                    (bottom + (region - logo.height()) / 2) as i64,
-                );
+                let top = (bottom + (region - logo.height()) / 2) as i64;
+                overlay_logo(&mut canvas, logo.as_ref(), left as i64, top);
                 left += logo.width() + (16. * scale) as u32;
             }
             let line_height = font_size * 1.4;
@@ -107,7 +143,7 @@ impl CaptionRenderer {
             let top = bottom as f32 + ((region as f32 - total) / 2.).max(0.);
             let available = (l.x + w).saturating_sub(left).max(1);
             self.text(
-                canvas,
+                &mut canvas,
                 &title,
                 left,
                 top as u32,
@@ -121,7 +157,7 @@ impl CaptionRenderer {
             );
             if !subtitle.is_empty() {
                 self.text(
-                    canvas,
+                    &mut canvas,
                     &subtitle,
                     left,
                     (top + line_height + gap) as u32,
@@ -141,7 +177,7 @@ impl CaptionRenderer {
     #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
-        image: &mut RgbaImage,
+        canvas: &mut CanvasMut<'_>,
         text: &str,
         x: u32,
         y: u32,
@@ -188,27 +224,91 @@ impl CaptionRenderer {
             2 => (width as f32 - actual).max(0.),
             _ => (width as f32 - actual).max(0.) / 2.,
         };
-        buf.draw(
-            &mut self.fonts,
-            &mut self.cache,
-            Color::rgb(color[0], color[1], color[2]),
-            |dx, dy, _, _, c| {
-                let xx = x as i64 + dx as i64 + offset as i64;
-                let yy = y as i64 + dy as i64;
-                if xx >= x as i64
-                    && xx < (x + width) as i64
-                    && xx < image.width() as i64
-                    && yy >= 0
-                    && yy < image.height() as i64
-                {
-                    image.get_pixel_mut(xx as u32, yy as u32).blend(&Rgba([
-                        c.r(),
-                        c.g(),
-                        c.b(),
-                        c.a(),
-                    ]));
+        let (img_w, img_h) = canvas.dimensions();
+        match canvas {
+            CanvasMut::Rgba(image, order) => {
+                let draw_color = match order {
+                    ChannelOrder::Rgba => Color::rgb(color[0], color[1], color[2]),
+                    ChannelOrder::Bgra => Color::rgb(color[2], color[1], color[0]),
+                };
+                buf.draw(
+                    &mut self.fonts,
+                    &mut self.cache,
+                    draw_color,
+                    |dx, dy, _, _, c| {
+                        let xx = x as i64 + dx as i64 + offset as i64;
+                        let yy = y as i64 + dy as i64;
+                        if xx >= x as i64
+                            && xx < (x + width) as i64
+                            && xx < img_w as i64
+                            && yy >= 0
+                            && yy < img_h as i64
+                        {
+                            image.get_pixel_mut(xx as u32, yy as u32).blend(&Rgba([
+                                c.r(),
+                                c.g(),
+                                c.b(),
+                                c.a(),
+                            ]));
+                        }
+                    },
+                );
+            }
+            CanvasMut::Rgb(image) => {
+                buf.draw(
+                    &mut self.fonts,
+                    &mut self.cache,
+                    Color::rgb(color[0], color[1], color[2]),
+                    |dx, dy, _, _, c| {
+                        let xx = x as i64 + dx as i64 + offset as i64;
+                        let yy = y as i64 + dy as i64;
+                        if xx >= x as i64
+                            && xx < (x + width) as i64
+                            && xx < img_w as i64
+                            && yy >= 0
+                            && yy < img_h as i64
+                        {
+                            let dst = image.get_pixel_mut(xx as u32, yy as u32);
+                            let mut px = Rgba([dst[0], dst[1], dst[2], 255]);
+                            px.blend(&Rgba([c.r(), c.g(), c.b(), c.a()]));
+                            dst.0 = [px[0], px[1], px[2]];
+                        }
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn overlay_logo(canvas: &mut CanvasMut<'_>, logo: &RgbaImage, x: i64, y: i64) {
+    match canvas {
+        CanvasMut::Rgba(image, ChannelOrder::Rgba) => {
+            imageops::overlay(*image, logo, x, y);
+        }
+        CanvasMut::Rgba(image, ChannelOrder::Bgra) => {
+            let (bw, bh) = image.dimensions();
+            for (lx, ly, src) in logo.enumerate_pixels() {
+                let tx = x + i64::from(lx);
+                let ty = y + i64::from(ly);
+                if tx >= 0 && tx < i64::from(bw) && ty >= 0 && ty < i64::from(bh) {
+                    image
+                        .get_pixel_mut(tx as u32, ty as u32)
+                        .blend(&Rgba([src[2], src[1], src[0], src[3]]));
                 }
-            },
-        );
+            }
+        }
+        CanvasMut::Rgb(image) => {
+            let (bw, bh) = image.dimensions();
+            for (lx, ly, src) in logo.enumerate_pixels() {
+                let tx = x + i64::from(lx);
+                let ty = y + i64::from(ly);
+                if tx >= 0 && tx < i64::from(bw) && ty >= 0 && ty < i64::from(bh) {
+                    let dst = image.get_pixel_mut(tx as u32, ty as u32);
+                    let mut px = Rgba([dst[0], dst[1], dst[2], 255]);
+                    px.blend(src);
+                    dst.0 = [px[0], px[1], px[2]];
+                }
+            }
+        }
     }
 }

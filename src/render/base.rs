@@ -1,5 +1,6 @@
 use super::{
-    ComposeTimings, Layout, Photo, blend_black_over_opaque,
+    ChannelOrder, ComposeTimings, ExportCanvas, Layout, Photo, blend_black_over_opaque,
+    blend_black_over_opaque_rgb,
     effects::{effect_dimensions, row_inset, shadow_mask},
     resize::{self, Filter},
 };
@@ -50,14 +51,22 @@ impl Foreground<'_> {
         }
     }
 
-    fn write_span(&self, y: u32, x_start: u32, x_end: u32, opaque: bool, dst: &mut [u8]) {
+    fn write_span_rgba(
+        &self,
+        y: u32,
+        x_start: u32,
+        x_end: u32,
+        opaque: bool,
+        order: ChannelOrder,
+        dst: &mut [u8],
+    ) {
         let len = (x_end - x_start) as usize;
         if len == 0 {
             return;
         }
         debug_assert_eq!(dst.len(), len * 4);
-        match self.as_ref() {
-            ForegroundRef::Rgb(img) => {
+        match (self.as_ref(), order) {
+            (ForegroundRef::Rgb(img), ChannelOrder::Rgba) => {
                 let row_off = (y as usize * img.width() as usize + x_start as usize) * 3;
                 let src = &img.as_raw()[row_off..row_off + len * 3];
                 for (out, rgb) in dst
@@ -69,7 +78,19 @@ impl Foreground<'_> {
                     *out = [rgb[0], rgb[1], rgb[2], 255];
                 }
             }
-            ForegroundRef::Rgba(img) => {
+            (ForegroundRef::Rgb(img), ChannelOrder::Bgra) => {
+                let row_off = (y as usize * img.width() as usize + x_start as usize) * 3;
+                let src = &img.as_raw()[row_off..row_off + len * 3];
+                for (out, rgb) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<3>().0)
+                {
+                    *out = [rgb[2], rgb[1], rgb[0], 255];
+                }
+            }
+            (ForegroundRef::Rgba(img), ChannelOrder::Rgba) => {
                 let row_off = (y as usize * img.width() as usize + x_start as usize) * 4;
                 let src = &img.as_raw()[row_off..row_off + len * 4];
                 if opaque {
@@ -85,6 +106,69 @@ impl Foreground<'_> {
                     }
                 }
             }
+            (ForegroundRef::Rgba(img), ChannelOrder::Bgra) => {
+                let row_off = (y as usize * img.width() as usize + x_start as usize) * 4;
+                let src = &img.as_raw()[row_off..row_off + len * 4];
+                if opaque {
+                    for (pixel, source) in dst
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
+                    {
+                        *pixel = [source[2], source[1], source[0], source[3]];
+                    }
+                } else {
+                    for (pixel, source) in dst
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
+                    {
+                        Rgba::from_slice_mut(pixel)
+                            .blend(&Rgba([source[2], source[1], source[0], source[3]]));
+                    }
+                }
+            }
+        }
+    }
+
+    fn write_span_rgb(&self, y: u32, x_start: u32, x_end: u32, opaque: bool, dst: &mut [u8]) {
+        let len = (x_end - x_start) as usize;
+        if len == 0 {
+            return;
+        }
+        debug_assert_eq!(dst.len(), len * 3);
+        match self.as_ref() {
+            ForegroundRef::Rgb(img) => {
+                let row_off = (y as usize * img.width() as usize + x_start as usize) * 3;
+                dst.copy_from_slice(&img.as_raw()[row_off..row_off + len * 3]);
+            }
+            ForegroundRef::Rgba(img) => {
+                let row_off = (y as usize * img.width() as usize + x_start as usize) * 4;
+                let src = &img.as_raw()[row_off..row_off + len * 4];
+                if opaque {
+                    for (out, source) in dst
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
+                    {
+                        *out = [source[0], source[1], source[2]];
+                    }
+                } else {
+                    for (pixel, source) in dst
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
+                    {
+                        let mut blended = Rgba([pixel[0], pixel[1], pixel[2], 255]);
+                        blended.blend(Rgba::from_slice(source));
+                        *pixel = [blended[0], blended[1], blended[2]];
+                    }
+                }
+            }
         }
     }
 }
@@ -94,6 +178,24 @@ pub(super) enum Backdrop {
     Solid([u8; 4]),
     BlurRgb(RgbImage),
     BlurRgba(RgbaImage),
+}
+
+impl Backdrop {
+    fn swap_rb(&mut self) {
+        match self {
+            Self::Solid(color) => color.swap(0, 2),
+            Self::BlurRgb(img) => {
+                for px in img.as_mut().as_chunks_mut::<3>().0 {
+                    px.swap(0, 2);
+                }
+            }
+            Self::BlurRgba(img) => {
+                for px in img.as_mut().as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
+            }
+        }
+    }
 }
 
 pub(super) struct Layers<'a> {
@@ -107,12 +209,16 @@ impl Layers<'_> {
     /// Fuse backdrop upsampling, shadow blending, and foreground placement into a single pass,
     /// skipping backdrop/shadow work inside opaque photo spans.
     pub(super) fn compose(
-        self,
+        mut self,
         layout: &Layout,
         radius: u32,
+        order: ChannelOrder,
         timings: &mut ComposeTimings,
     ) -> RgbaImage {
         let stage = Instant::now();
+        if order == ChannelOrder::Bgra {
+            self.backdrop.swap_rb();
+        }
         let row_bytes = layout.width as usize * 4;
         let mut raw = vec![0u8; row_bytes * layout.height as usize];
         let opaque = self.foreground.is_opaque();
@@ -147,21 +253,23 @@ impl Layers<'_> {
                         );
                     }
                 }
-                self.foreground.write_span(
+                self.foreground.write_span_rgba(
                     py,
                     inset,
                     w - inset,
                     true,
+                    order,
                     &mut row[left_end * 4..right_start * 4],
                 );
             } else {
                 sampler.prepare_row(y);
                 sampler.fill_span(row, 0, layout.width as usize);
-                self.foreground.write_span(
+                self.foreground.write_span_rgba(
                     py,
                     inset,
                     w - inset,
                     false,
+                    order,
                     &mut row[left_end * 4..right_start * 4],
                 );
             }
@@ -178,6 +286,90 @@ impl Layers<'_> {
 
         RgbaImage::from_raw(layout.width, layout.height, raw)
             .expect("canvas buffer length matches layout dimensions")
+    }
+
+    /// Emit a compact 3-channel `RgbImage` when the backdrop guarantees an opaque canvas,
+    /// avoiding alpha-byte expansion during composition and `rgba_to_rgb` copies on PNG/WebP export.
+    pub(super) fn compose_export(
+        self,
+        layout: &Layout,
+        radius: u32,
+        timings: &mut ComposeTimings,
+    ) -> ExportCanvas {
+        if matches!(self.backdrop, Backdrop::Solid(_) | Backdrop::BlurRgb(_)) {
+            ExportCanvas::Rgb(self.compose_rgb(layout, radius, timings))
+        } else {
+            ExportCanvas::Rgba(self.compose(layout, radius, ChannelOrder::Rgba, timings))
+        }
+    }
+
+    fn compose_rgb(self, layout: &Layout, radius: u32, timings: &mut ComposeTimings) -> RgbImage {
+        let stage = Instant::now();
+        let row_bytes = layout.width as usize * 3;
+        let mut raw = vec![0u8; row_bytes * layout.height as usize];
+        let opaque = self.foreground.is_opaque();
+        let mut sampler = RowSampler::new(&self.backdrop, self.shadow.as_ref(), layout);
+
+        for y in 0..layout.y {
+            let row = &mut raw[y as usize * row_bytes..(y as usize + 1) * row_bytes];
+            sampler.prepare_row(y);
+            sampler.fill_span_rgb(row, 0, layout.width as usize);
+        }
+        timings.background += stage.elapsed();
+
+        let stage = Instant::now();
+        let (w, h) = (layout.photo_w, layout.photo_h);
+        for py in 0..h {
+            let y = layout.y + py;
+            let row = &mut raw[y as usize * row_bytes..(y as usize + 1) * row_bytes];
+            let inset = row_inset(py, w, h, radius);
+            let left_end = (layout.x + inset) as usize;
+            let right_start = (layout.x + w - inset) as usize;
+            if opaque {
+                if left_end > 0 || right_start < layout.width as usize {
+                    sampler.prepare_row(y);
+                    if left_end > 0 {
+                        sampler.fill_span_rgb(&mut row[..left_end * 3], 0, left_end);
+                    }
+                    if right_start < layout.width as usize {
+                        sampler.fill_span_rgb(
+                            &mut row[right_start * 3..],
+                            right_start,
+                            layout.width as usize,
+                        );
+                    }
+                }
+                self.foreground.write_span_rgb(
+                    py,
+                    inset,
+                    w - inset,
+                    true,
+                    &mut row[left_end * 3..right_start * 3],
+                );
+            } else {
+                sampler.prepare_row(y);
+                sampler.fill_span_rgb(row, 0, layout.width as usize);
+                self.foreground.write_span_rgb(
+                    py,
+                    inset,
+                    w - inset,
+                    false,
+                    &mut row[left_end * 3..right_start * 3],
+                );
+            }
+        }
+        timings.photograph += stage.elapsed();
+
+        let stage = Instant::now();
+        for y in (layout.y + h)..layout.height {
+            let row = &mut raw[y as usize * row_bytes..(y as usize + 1) * row_bytes];
+            sampler.prepare_row(y);
+            sampler.fill_span_rgb(row, 0, layout.width as usize);
+        }
+        timings.background += stage.elapsed();
+
+        RgbImage::from_raw(layout.width, layout.height, raw)
+            .expect("RGB canvas buffer length matches layout dimensions")
     }
 }
 
@@ -440,6 +632,70 @@ impl<'a> RowSampler<'a> {
                     }
                     *out = px;
                 }
+            }
+        }
+    }
+
+    fn fill_span_rgb(&self, dst: &mut [u8], x_start: usize, x_end: usize) {
+        if x_start >= x_end {
+            return;
+        }
+        debug_assert_eq!(dst.len(), (x_end - x_start) * 3);
+        match &self.state {
+            SamplerState::Solid(color) => {
+                let rgb = [color[0], color[1], color[2]];
+                for px in dst.as_chunks_mut::<3>().0 {
+                    *px = rgb;
+                }
+            }
+            SamplerState::SolidShadow {
+                color, shadow_v, ..
+            } => {
+                let base = [color[0], color[1], color[2]];
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<3>().0.iter_mut().zip(taps) {
+                    let alpha = sample_u16(shadow_v, *tap);
+                    let mut px = base;
+                    if alpha > 0 {
+                        blend_black_over_opaque_rgb(&mut px, alpha);
+                    }
+                    *out = px;
+                }
+            }
+            SamplerState::BlurRgb { bg_v, .. } => {
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<3>().0.iter_mut().zip(taps) {
+                    let p0 = bg_v[tap.i0 as usize];
+                    let p1 = bg_v[tap.i1 as usize];
+                    let (w0, w1) = (u32::from(tap.w0), u32::from(tap.w1));
+                    *out = [
+                        ((u32::from(p0[0]) * w0 + u32::from(p1[0]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[1]) * w0 + u32::from(p1[1]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[2]) * w0 + u32::from(p1[2]) * w1 + ROUND_BIAS) >> 16) as u8,
+                    ];
+                }
+            }
+            SamplerState::BlurRgbShadow { packed_v, .. } => {
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<3>().0.iter_mut().zip(taps) {
+                    let p0 = packed_v[tap.i0 as usize];
+                    let p1 = packed_v[tap.i1 as usize];
+                    let (w0, w1) = (u32::from(tap.w0), u32::from(tap.w1));
+                    let mut px = [
+                        ((u32::from(p0[0]) * w0 + u32::from(p1[0]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[1]) * w0 + u32::from(p1[1]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[2]) * w0 + u32::from(p1[2]) * w1 + ROUND_BIAS) >> 16) as u8,
+                    ];
+                    let alpha =
+                        ((u32::from(p0[3]) * w0 + u32::from(p1[3]) * w1 + ROUND_BIAS) >> 16) as u8;
+                    if alpha > 0 {
+                        blend_black_over_opaque_rgb(&mut px, alpha);
+                    }
+                    *out = px;
+                }
+            }
+            SamplerState::BlurRgba { .. } | SamplerState::BlurRgbaShadow { .. } => {
+                unreachable!("compose_rgb is only called for opaque backdrops")
             }
         }
     }
@@ -815,7 +1071,7 @@ mod tests {
             };
             assert!(compact.width().max(compact.height()) <= 480);
             let mut timings = layers.timings.clone();
-            let canvas = layers.compose(&layout, 0, &mut timings);
+            let canvas = layers.compose(&layout, 0, ChannelOrder::Rgba, &mut timings);
             assert_eq!(canvas.dimensions(), (layout.width, layout.height));
             assert_eq!(canvas.get_pixel(0, 0).0, expected);
             assert_eq!(
@@ -930,7 +1186,7 @@ mod tests {
                         }
 
                         let mut timings = layers.timings.clone();
-                        let actual = layers.compose(&layout, r, &mut timings);
+                        let actual = layers.compose(&layout, r, ChannelOrder::Rgba, &mut timings);
                         assert_eq!(actual.dimensions(), reference.dimensions());
                         let mut max_diff = 0u8;
                         let mut sum_diff = 0u64;

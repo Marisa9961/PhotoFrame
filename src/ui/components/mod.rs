@@ -16,11 +16,48 @@ pub(super) fn row() -> Div {
     div().flex().flex_row().items_center()
 }
 
-pub(super) fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
+pub(super) fn render_bgra_image(pixels: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+pub(super) fn render_dynamic_image(image: &image::DynamicImage) -> Arc<RenderImage> {
+    let bgra = match image {
+        image::DynamicImage::ImageRgb8(rgb) => {
+            let mut raw = vec![0u8; rgb.width() as usize * rgb.height() as usize * 4];
+            for (dst, src) in raw
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(rgb.as_raw().as_chunks::<3>().0)
+            {
+                *dst = [src[2], src[1], src[0], 255];
+            }
+            image::RgbaImage::from_raw(rgb.width(), rgb.height(), raw)
+                .expect("BGRA buffer length matches RGB image dimensions")
+        }
+        image::DynamicImage::ImageRgba8(rgba) => {
+            let mut raw = vec![0u8; rgba.as_raw().len()];
+            for (dst, src) in raw
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(rgba.as_raw().as_chunks::<4>().0)
+            {
+                *dst = [src[2], src[1], src[0], src[3]];
+            }
+            image::RgbaImage::from_raw(rgba.width(), rgba.height(), raw)
+                .expect("BGRA buffer length matches RGBA image dimensions")
+        }
+        other => {
+            let mut pixels = other.to_rgba8();
+            let raw: &mut [u8] = pixels.as_mut();
+            for px in raw.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+            pixels
+        }
+    };
+    render_bgra_image(bgra)
 }
 
 impl Palette {

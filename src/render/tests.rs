@@ -544,3 +544,192 @@ fn opaque_shadow_blend_matches_image_blend_behavior() {
     }
     assert_eq!(translucent, expected.0);
 }
+
+#[test]
+fn bgra_cached_preview_matches_swapped_rgba_bit_for_bit_across_effects_captions_and_logos() {
+    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/test-output")
+        .join(format!(
+            "bgra-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let logo = directory.join("logo.png");
+    RgbaImage::from_fn(24, 24, |x, y| {
+        Rgba([
+            (x * 10) as u8,
+            (y * 10) as u8,
+            220,
+            if x < 12 { 140 } else { 255 },
+        ])
+    })
+    .save(&logo)
+    .unwrap();
+
+    let rgb_photo = Arc::new(Photo {
+        image: DynamicImage::ImageRgb8(image::RgbImage::from_fn(320, 200, |x, y| {
+            image::Rgb([(x * 3 % 256) as u8, (y * 5 % 256) as u8, 210])
+        })),
+        fields: [("camera".into(), "Nikon Z8".into())].into(),
+    });
+    let rgba_photo = cached_photo();
+
+    let mut rgba_engine = Engine::default();
+    let mut bgra_engine = Engine::default();
+    for photo in [&rgb_photo, &rgba_photo] {
+        for background in [Background::Solid, Background::Blur] {
+            for shadow in [false, true] {
+                let mut settings = RenderSettings {
+                    style: StyleSettings {
+                        background,
+                        shadow,
+                        radius: 6,
+                        footer: 14,
+                        color: [30, 80, 190],
+                        text_color: [240, 120, 40],
+                        title: "{camera}".into(),
+                        subtitle: "50mm f/1.8".into(),
+                        logo: Some(logo.clone()),
+                        ..Default::default()
+                    },
+                    ..RenderSettings::default()
+                };
+                let mut expected = rgba_engine
+                    .compose_cached_preview(photo, &settings, (300, 300))
+                    .unwrap();
+                for px in expected.as_mut().as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
+                let actual = bgra_engine
+                    .compose_cached_preview_bgra(photo, &settings, (300, 300))
+                    .unwrap();
+                assert_eq!(actual, expected, "bg={background:?} shadow={shadow}");
+
+                // Editing captions must reuse the cached BGRA base and still match bit-for-bit.
+                settings.style.title = "Edited Caption".into();
+                let mut expected_edit = rgba_engine
+                    .compose_cached_preview(photo, &settings, (300, 300))
+                    .unwrap();
+                for px in expected_edit.as_mut().as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
+                let actual_edit = bgra_engine
+                    .compose_cached_preview_bgra(photo, &settings, (300, 300))
+                    .unwrap();
+                assert_base_reused(&bgra_engine);
+                assert_eq!(actual_edit, expected_edit);
+            }
+        }
+    }
+
+    // Switching channel orders on the same Engine must never reuse the opposite format's base.
+    let settings = RenderSettings::default();
+    let mut expected_bgra = bgra_engine
+        .compose_cached_preview(&rgb_photo, &settings, (300, 300))
+        .unwrap();
+    for px in expected_bgra.as_mut().as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let switched = bgra_engine
+        .compose_cached_preview_bgra(&rgb_photo, &settings, (300, 300))
+        .unwrap();
+    assert_eq!(switched, expected_bgra);
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn compose_export_rgb_matches_compose_rgba_bit_for_bit_and_preserves_translucent_blur() {
+    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/test-output")
+        .join(format!(
+            "export-rgb-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let logo = directory.join("logo.png");
+    RgbaImage::from_fn(24, 24, |x, y| {
+        Rgba([220, (x * 8) as u8, (y * 8) as u8, 160])
+    })
+    .save(&logo)
+    .unwrap();
+
+    let rgb_photo = Photo {
+        image: DynamicImage::ImageRgb8(image::RgbImage::from_fn(240, 160, |x, y| {
+            image::Rgb([(x * 5 % 256) as u8, (y * 7 % 256) as u8, 190])
+        })),
+        fields: [("camera".into(), "Nikon Z8".into())].into(),
+    };
+    let rgba_photo = Photo {
+        image: DynamicImage::ImageRgba8(RgbaImage::from_fn(240, 160, |x, y| {
+            Rgba([
+                (x * 5 % 256) as u8,
+                (y * 7 % 256) as u8,
+                190,
+                if (x + y) % 2 == 0 { 140 } else { 255 },
+            ])
+        })),
+        fields: [("camera".into(), "Nikon Z8".into())].into(),
+    };
+
+    let mut engine = Engine::default();
+    for (is_rgb, photo) in [(true, &rgb_photo), (false, &rgba_photo)] {
+        for background in [Background::Solid, Background::Blur] {
+            for shadow in [false, true] {
+                for max_edge in [0, 150] {
+                    let settings = RenderSettings {
+                        style: StyleSettings {
+                            background,
+                            shadow,
+                            radius: 6,
+                            footer: 12,
+                            color: [40, 90, 150],
+                            text_color: [240, 200, 90],
+                            title: "{camera}".into(),
+                            subtitle: "50mm".into(),
+                            logo: Some(logo.clone()),
+                            ..Default::default()
+                        },
+                        max_edge,
+                        ..RenderSettings::default()
+                    };
+                    let rgba = engine.compose(photo, &settings, false).unwrap();
+                    let exported = engine.compose_export(photo, &settings).unwrap();
+                    match (is_rgb, background, exported) {
+                        (false, Background::Blur, ExportCanvas::Rgba(actual)) => {
+                            assert_eq!(actual, rgba);
+                        }
+                        (_, _, ExportCanvas::Rgb(actual)) => {
+                            assert_eq!(actual.dimensions(), rgba.dimensions());
+                            for (rgb_px, rgba_px) in actual
+                                .as_raw()
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .zip(rgba.as_raw().as_chunks::<4>().0)
+                            {
+                                // `image::Rgba::blend` truncates `f32` alpha back to `u8`,
+                                // which can yield 254 when blending over an opaque 255 pixel.
+                                assert!(rgba_px[3] >= 254);
+                                assert_eq!(rgb_px, &rgba_px[..3]);
+                            }
+                        }
+                        _ => panic!(
+                            "Unexpected ExportCanvas variant for is_rgb={is_rgb}, background={background:?}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}

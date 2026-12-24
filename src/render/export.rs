@@ -1,4 +1,4 @@
-use super::{ComposeTimings, Engine, load};
+use super::{ComposeTimings, Engine, ExportCanvas, load};
 use crate::settings::{Format, RenderSettings};
 use crate::tr;
 use anyhow::{Context, Result, bail};
@@ -41,7 +41,7 @@ pub fn export_profiled(
     let total = Instant::now();
     let photo = load(source)?;
     let decode = total.elapsed();
-    let image = engine.compose(&photo, settings, false)?;
+    let image = engine.compose_export(&photo, settings)?;
     drop(photo);
     let mut timings = ExportTimings {
         decode,
@@ -70,12 +70,26 @@ pub fn export_profiled(
             let mut writer = BufWriter::new(file);
             match settings.format {
                 Format::Jpeg => {
-                    let encoded = encode_jpeg_rgba(&image, settings.quality)?;
+                    let encoded = match &image {
+                        ExportCanvas::Rgb(rgb) => encode_jpeg_pixels(
+                            rgb.as_raw(),
+                            rgb.dimensions(),
+                            PixelFormat::Rgb,
+                            settings.quality,
+                        )?,
+                        ExportCanvas::Rgba(rgba) => encode_jpeg_rgba(rgba, settings.quality)?,
+                    };
                     timings.jpeg_encodes = 1;
                     std::io::Write::write_all(&mut writer, &encoded)?;
                 }
-                Format::Png => write_png(&image, &mut writer)?,
-                Format::Webp => write_webp(&image, &mut writer)?,
+                Format::Png => match &image {
+                    ExportCanvas::Rgb(rgb) => write_png_rgb(rgb, &mut writer)?,
+                    ExportCanvas::Rgba(rgba) => write_png(rgba, &mut writer)?,
+                },
+                Format::Webp => match &image {
+                    ExportCanvas::Rgb(rgb) => write_webp_rgb(rgb, &mut writer)?,
+                    ExportCanvas::Rgba(rgba) => write_webp(rgba, &mut writer)?,
+                },
             }
             std::io::Write::flush(&mut writer)?;
             Ok(())
@@ -114,58 +128,79 @@ fn is_opaque(image: &RgbaImage) -> bool {
 }
 
 fn rgba_to_rgb(image: &RgbaImage) -> RgbImage {
-    let mut rgb = Vec::with_capacity((image.width() as usize) * (image.height() as usize) * 3);
-    for px in image.as_raw().as_chunks::<4>().0 {
-        rgb.extend_from_slice(&px[..3]);
+    let mut rgb = vec![0u8; (image.width() as usize) * (image.height() as usize) * 3];
+    for (dst, src) in rgb
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(image.as_raw().as_chunks::<4>().0)
+    {
+        *dst = [src[0], src[1], src[2]];
     }
     RgbImage::from_raw(image.width(), image.height(), rgb)
         .expect("RGB buffer length matches RGBA image dimensions")
 }
 
-fn write_png(image: &RgbaImage, writer: impl std::io::Write) -> Result<()> {
+fn write_png_rgb(rgb: &RgbImage, writer: impl std::io::Write) -> Result<()> {
     let encoder = image::codecs::png::PngEncoder::new_with_quality(
         writer,
         image::codecs::png::CompressionType::Fast,
         image::codecs::png::FilterType::Sub,
     );
+    encoder.write_image(
+        rgb.as_raw(),
+        rgb.width(),
+        rgb.height(),
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(())
+}
+
+fn write_png(image: &RgbaImage, writer: impl std::io::Write) -> Result<()> {
     if is_opaque(image) {
         let rgb = rgba_to_rgb(image);
-        encoder.write_image(
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )?;
+        write_png_rgb(&rgb, writer)
     } else {
+        let encoder = image::codecs::png::PngEncoder::new_with_quality(
+            writer,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Sub,
+        );
         encoder.write_image(
             image.as_raw(),
             image.width(),
             image.height(),
             image::ExtendedColorType::Rgba8,
         )?;
+        Ok(())
     }
+}
+
+fn write_webp_rgb(rgb: &RgbImage, writer: impl std::io::Write) -> Result<()> {
+    let encoder = image::codecs::webp::WebPEncoder::new_lossless(writer);
+    encoder.write_image(
+        rgb.as_raw(),
+        rgb.width(),
+        rgb.height(),
+        image::ExtendedColorType::Rgb8,
+    )?;
     Ok(())
 }
 
 fn write_webp(image: &RgbaImage, writer: impl std::io::Write) -> Result<()> {
-    let encoder = image::codecs::webp::WebPEncoder::new_lossless(writer);
     if is_opaque(image) {
         let rgb = rgba_to_rgb(image);
-        encoder.write_image(
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )?;
+        write_webp_rgb(&rgb, writer)
     } else {
+        let encoder = image::codecs::webp::WebPEncoder::new_lossless(writer);
         encoder.write_image(
             image.as_raw(),
             image.width(),
             image.height(),
             image::ExtendedColorType::Rgba8,
         )?;
+        Ok(())
     }
-    Ok(())
 }
 
 fn encode_jpeg_rgba(image: &RgbaImage, quality: u8) -> Result<Vec<u8>> {

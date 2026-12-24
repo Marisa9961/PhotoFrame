@@ -1,5 +1,5 @@
 use super::FileStamp;
-use super::{Layout, Photo, load_preview};
+use super::{ChannelOrder, Layout, Photo, load_preview};
 use crate::settings::{Background, RenderSettings};
 use crate::tr;
 use anyhow::Result;
@@ -22,10 +22,11 @@ pub(super) struct BaseKey {
     dim: u32,
     radius: u32,
     shadow: bool,
+    order: ChannelOrder,
 }
 
 impl BaseKey {
-    pub fn new(layout: &Layout, settings: &RenderSettings) -> Self {
+    pub fn new(layout: &Layout, settings: &RenderSettings, order: ChannelOrder) -> Self {
         Self {
             layout: layout.clone(),
             background: settings.style.background,
@@ -34,6 +35,7 @@ impl BaseKey {
             dim: settings.style.background_dim,
             radius: settings.style.radius,
             shadow: settings.style.shadow,
+            order,
         }
     }
 }

@@ -167,6 +167,20 @@ pub(super) fn fit_rgba8(image: &RgbaImage, max_w: u32, max_h: u32, filter: Filte
     }
 }
 
+pub(super) fn fit_rgb8(image: &RgbImage, max_w: u32, max_h: u32, filter: Filter) -> RgbImage {
+    let (width, height) = fit_dimensions(image.width(), image.height(), max_w, max_h);
+    if image.width() == width && image.height() == height {
+        return image.clone();
+    }
+    let opts = options(filter, false);
+    let mut dst = RgbImage::new(width, height);
+    if Resizer::new().resize(image, &mut dst, Some(&opts)).is_ok() {
+        dst
+    } else {
+        imageops::resize(image, width, height, filter.fallback())
+    }
+}
+
 pub(super) fn exact_rgb8(
     image: &DynamicImage,
     width: u32,

@@ -3,7 +3,7 @@ mod view;
 mod viewport;
 
 use crate::ui::Studio;
-use crate::ui::components::render_image;
+use crate::ui::components::render_bgra_image;
 use anyhow::Result;
 use display::PreviewDisplay;
 use gpui::{Context, Task, Timer};
@@ -107,10 +107,10 @@ impl PreviewCoordinator {
                         |photo| {
                             state
                                 .engine
-                                .compose_cached_preview(&photo, &settings, target)
+                                .compose_cached_preview_bgra(&photo, &settings, target)
                         },
                     )?;
-                    Ok::<_, anyhow::Error>(pixels.map(render_image))
+                    Ok::<_, anyhow::Error>(pixels.map(render_bgra_image))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
