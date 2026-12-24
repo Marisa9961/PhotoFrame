@@ -1,9 +1,10 @@
-use super::{ComposeTimings, Engine, ExportCanvas, load};
+use super::{ComposeTimings, Engine, ExportCanvas, base::compose_pool, load};
 use crate::settings::{Format, RenderSettings};
 use crate::tr;
 use anyhow::{Context, Result, bail};
 use image::{ImageEncoder, RgbImage, RgbaImage};
 use libjpeg_turbo_rs::PixelFormat;
+use rayon::prelude::*;
 use std::{
     fs::OpenOptions,
     io::BufWriter,
@@ -38,10 +39,20 @@ pub fn export_profiled(
     directory: &Path,
     settings: &RenderSettings,
 ) -> Result<ExportReport> {
+    export_profiled_in_batch(engine, source, directory, settings, true)
+}
+
+pub(crate) fn export_profiled_in_batch(
+    engine: &mut Engine,
+    source: &Path,
+    directory: &Path,
+    settings: &RenderSettings,
+    parallel: bool,
+) -> Result<ExportReport> {
     let total = Instant::now();
     let photo = load(source)?;
     let decode = total.elapsed();
-    let image = engine.compose_export(&photo, settings)?;
+    let image = engine.compose_export(&photo, settings, parallel)?;
     drop(photo);
     let mut timings = ExportTimings {
         decode,
@@ -84,11 +95,15 @@ pub fn export_profiled(
                 }
                 Format::Png => match &image {
                     ExportCanvas::Rgb(rgb) => write_png_rgb(rgb, &mut writer)?,
-                    ExportCanvas::Rgba(rgba) => write_png(rgba, &mut writer)?,
+                    ExportCanvas::Rgba(rgba) => {
+                        write_png_with_parallelism(rgba, &mut writer, parallel)?
+                    }
                 },
                 Format::Webp => match &image {
                     ExportCanvas::Rgb(rgb) => write_webp_rgb(rgb, &mut writer)?,
-                    ExportCanvas::Rgba(rgba) => write_webp(rgba, &mut writer)?,
+                    ExportCanvas::Rgba(rgba) => {
+                        write_webp_with_parallelism(rgba, &mut writer, parallel)?
+                    }
                 },
             }
             std::io::Write::flush(&mut writer)?;
@@ -127,15 +142,38 @@ fn is_opaque(image: &RgbaImage) -> bool {
         .all(|px| px[3] == 255)
 }
 
-fn rgba_to_rgb(image: &RgbaImage) -> RgbImage {
-    let mut rgb = vec![0u8; (image.width() as usize) * (image.height() as usize) * 3];
-    for (dst, src) in rgb
-        .as_chunks_mut::<3>()
-        .0
-        .iter_mut()
-        .zip(image.as_raw().as_chunks::<4>().0)
+fn rgba_to_rgb(image: &RgbaImage, parallel: bool) -> RgbImage {
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    let mut rgb = vec![0u8; width * height * 3];
+    if parallel
+        && width * height >= 512 * 512
+        && let Some(pool) = compose_pool()
     {
-        *dst = [src[0], src[1], src[2]];
+        let chunk_pixels = width.max(1) * 64;
+        pool.install(|| {
+            rgb.par_chunks_mut(chunk_pixels * 3)
+                .zip(image.as_raw().par_chunks(chunk_pixels * 4))
+                .for_each(|(dst_chunk, src_chunk)| {
+                    for (dst, src) in dst_chunk
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(src_chunk.as_chunks::<4>().0)
+                    {
+                        *dst = [src[0], src[1], src[2]];
+                    }
+                });
+        });
+    } else {
+        for (dst, src) in rgb
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(image.as_raw().as_chunks::<4>().0)
+        {
+            *dst = [src[0], src[1], src[2]];
+        }
     }
     RgbImage::from_raw(image.width(), image.height(), rgb)
         .expect("RGB buffer length matches RGBA image dimensions")
@@ -156,9 +194,18 @@ fn write_png_rgb(rgb: &RgbImage, writer: impl std::io::Write) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn write_png(image: &RgbaImage, writer: impl std::io::Write) -> Result<()> {
+    write_png_with_parallelism(image, writer, false)
+}
+
+fn write_png_with_parallelism(
+    image: &RgbaImage,
+    writer: impl std::io::Write,
+    parallel: bool,
+) -> Result<()> {
     if is_opaque(image) {
-        let rgb = rgba_to_rgb(image);
+        let rgb = rgba_to_rgb(image, parallel);
         write_png_rgb(&rgb, writer)
     } else {
         let encoder = image::codecs::png::PngEncoder::new_with_quality(
@@ -187,9 +234,18 @@ fn write_webp_rgb(rgb: &RgbImage, writer: impl std::io::Write) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn write_webp(image: &RgbaImage, writer: impl std::io::Write) -> Result<()> {
+    write_webp_with_parallelism(image, writer, false)
+}
+
+fn write_webp_with_parallelism(
+    image: &RgbaImage,
+    writer: impl std::io::Write,
+    parallel: bool,
+) -> Result<()> {
     if is_opaque(image) {
-        let rgb = rgba_to_rgb(image);
+        let rgb = rgba_to_rgb(image, parallel);
         write_webp_rgb(&rgb, writer)
     } else {
         let encoder = image::codecs::webp::WebPEncoder::new_lossless(writer);
@@ -334,7 +390,7 @@ mod tests {
                 255,
             ])
         });
-        let expected_rgb = rgba_to_rgb(&image);
+        let expected_rgb = rgba_to_rgb(&image, false);
 
         let mut png = Vec::new();
         write_png(&image, &mut png).unwrap();

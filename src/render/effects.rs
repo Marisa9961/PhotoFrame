@@ -67,8 +67,10 @@ pub(super) fn shadow_mask(layout: &Layout, radius: u32) -> image::GrayImage {
         }
         pixel[0] = (hits * 110 / 16) as u8;
     }
-    imageops::blur(
-        &mask,
-        layout.photo_w.max(layout.photo_h) as f32 / 65. * scale,
-    )
+    let sigma = layout.photo_w.max(layout.photo_h) as f32 / 65. * scale;
+    if sigma > 0. {
+        imageops::fast_blur(&mask, sigma)
+    } else {
+        mask
+    }
 }

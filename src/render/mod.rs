@@ -9,6 +9,7 @@ mod photo;
 mod preview;
 mod resize;
 
+pub(crate) use export::export_profiled_in_batch;
 pub use export::{ExportReport, ExportTimings, encode_jpeg, export, export_profiled, jpeg_backend};
 pub(crate) use layout::export_layout;
 pub use layout::{Layout, layout};
@@ -159,6 +160,7 @@ impl Engine {
         &mut self,
         photo: &Photo,
         settings: &RenderSettings,
+        parallel: bool,
     ) -> Result<ExportCanvas> {
         self.timings = ComposeTimings::default();
         let stage = Instant::now();
@@ -172,11 +174,11 @@ impl Engine {
         }
         self.preview_base = None;
         let setup = stage.elapsed();
-        let layers = base::prepare(photo, &s, &l, false);
+        let layers = base::prepare(photo, &s, &l, parallel);
         self.timings = layers.timings.clone();
         self.timings.resize += setup;
         let radius = (w.min(h) as f32 * s.style.radius as f32 / 100.).round() as u32;
-        let mut canvas = layers.compose_export(&l, radius, &mut self.timings);
+        let mut canvas = layers.compose_export(&l, radius, parallel, &mut self.timings);
         let stage = Instant::now();
         self.captions.draw_export(photo, &s, &l, &mut canvas)?;
         self.timings.text = stage.elapsed();
@@ -234,11 +236,11 @@ impl Engine {
             // Release obsolete buffers before allocating their replacement. Export never caches.
             self.preview_base = None;
             let setup = stage.elapsed();
-            let layers = base::prepare(photo, &s, &l, preview_viewport.is_some());
+            let layers = base::prepare(photo, &s, &l, true);
             self.timings = layers.timings.clone();
             self.timings.resize += setup;
             let radius = (w.min(h) as f32 * s.style.radius as f32 / 100.).round() as u32;
-            let canvas = layers.compose(&l, radius, order, &mut self.timings);
+            let canvas = layers.compose(&l, radius, order, true, &mut self.timings);
             if let Some(source) = source.filter(|_| canvas.as_raw().len() <= preview::BASE_BUDGET) {
                 self.preview_base = Some(preview::CachedBase {
                     photo: source.clone(),

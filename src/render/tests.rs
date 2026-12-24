@@ -702,7 +702,7 @@ fn compose_export_rgb_matches_compose_rgba_bit_for_bit_and_preserves_translucent
                         ..RenderSettings::default()
                     };
                     let rgba = engine.compose(photo, &settings, false).unwrap();
-                    let exported = engine.compose_export(photo, &settings).unwrap();
+                    let exported = engine.compose_export(photo, &settings, false).unwrap();
                     match (is_rgb, background, exported) {
                         (false, Background::Blur, ExportCanvas::Rgba(actual)) => {
                             assert_eq!(actual, rgba);

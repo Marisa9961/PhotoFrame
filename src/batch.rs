@@ -239,11 +239,12 @@ pub fn start(
                             }
                             let result =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    render::export_profiled(
+                                    render::export_profiled_in_batch(
                                         engine.get_or_insert_with(Engine::default),
                                         path,
                                         &output,
                                         &settings,
+                                        workers == 1,
                                     )
                                 }))
                                 .unwrap_or_else(|_| Err(anyhow!(tr!("errors.export_worker"))));
