@@ -1,7 +1,9 @@
-use super::effects::{inside, shadow_mask};
+use super::base::upsample_gray;
+use super::effects::{inside, row_inset, shadow_mask};
 use super::*;
 use crate::settings::StyleSettings;
 use crate::settings::{Background, Ratio};
+use image::{DynamicImage, Pixel, Rgba, imageops};
 
 fn cached_photo() -> Arc<Photo> {
     Arc::new(Photo {
@@ -365,7 +367,9 @@ fn small_shadow_mask_remains_close_to_full_resolution_reference() {
         layout.height,
         imageops::FilterType::Triangle,
     );
-    let optimized = shadow_mask(&layout, radius);
+    let compact = shadow_mask(&layout, radius);
+    assert!(compact.width().max(compact.height()) <= 480);
+    let optimized = upsample_gray(&compact, layout.width, layout.height);
     let difference = reference
         .pixels()
         .zip(optimized.pixels())

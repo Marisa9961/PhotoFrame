@@ -25,11 +25,19 @@ pub(super) fn row_inset(y: u32, w: u32, h: u32, radius: u32) -> u32 {
     lo
 }
 
-// Rasterize the shadow directly at the blur resolution, rather than allocating a full RGBA mask.
+// Shared reduced resolution for blur backdrops and drop shadows (max edge <= 480 px).
+pub(super) fn effect_dimensions(layout: &Layout) -> (u32, u32) {
+    let scale = (480. / layout.width.max(layout.height) as f32).min(1.);
+    (
+        (layout.width as f32 * scale).max(1.) as u32,
+        (layout.height as f32 * scale).max(1.) as u32,
+    )
+}
+
+// Rasterize and blur the shadow at reduced resolution; upsampling is fused into canvas composition.
 pub(super) fn shadow_mask(layout: &Layout, radius: u32) -> image::GrayImage {
     let scale = (480. / layout.width.max(layout.height) as f32).min(1.);
-    let width = (layout.width as f32 * scale).max(1.) as u32;
-    let height = (layout.height as f32 * scale).max(1.) as u32;
+    let (width, height) = effect_dimensions(layout);
     let sx = layout.width as f32 / width as f32;
     let sy = layout.height as f32 / height as f32;
     let offset = (layout.photo_w.max(layout.photo_h) / 180).max(1);
@@ -59,14 +67,8 @@ pub(super) fn shadow_mask(layout: &Layout, radius: u32) -> image::GrayImage {
         }
         pixel[0] = (hits * 110 / 16) as u8;
     }
-    let mask = imageops::blur(
+    imageops::blur(
         &mask,
         layout.photo_w.max(layout.photo_h) as f32 / 65. * scale,
-    );
-    imageops::resize(
-        &mask,
-        layout.width,
-        layout.height,
-        imageops::FilterType::Triangle,
     )
 }

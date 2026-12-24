@@ -7,6 +7,7 @@ mod layout;
 mod logo;
 mod photo;
 mod preview;
+mod resize;
 
 pub use export::{ExportReport, ExportTimings, encode_jpeg, export, export_profiled, jpeg_backend};
 pub(crate) use layout::export_layout;
@@ -17,8 +18,8 @@ pub use preview::PreviewCache;
 
 use crate::settings::RenderSettings;
 use anyhow::{Result, bail};
-use effects::row_inset;
-use image::{DynamicImage, Pixel, Rgba, RgbaImage, imageops};
+use image::RgbaImage;
+use resize::Filter;
 use std::{
     io,
     path::Path,
@@ -97,9 +98,12 @@ impl Engine {
         let pixels = self.compose_at_edge(photo, settings, Some(viewport), source)?;
         // Only exceptionally tiny viewports cannot contain even a 1 px photo and its frame.
         if pixels.width() > viewport.0 || pixels.height() > viewport.1 {
-            Ok(DynamicImage::ImageRgba8(pixels)
-                .resize(viewport.0, viewport.1, imageops::FilterType::Lanczos3)
-                .into_rgba8())
+            Ok(resize::fit_rgba8(
+                &pixels,
+                viewport.0,
+                viewport.1,
+                Filter::Lanczos3,
+            ))
         } else {
             Ok(pixels)
         }
@@ -148,65 +152,10 @@ impl Engine {
             self.preview_base = None;
             let setup = stage.elapsed();
             let layers = base::prepare(photo, &s, &l, preview_viewport.is_some());
-            let fg = layers.foreground;
-            let mut canvas = layers.canvas;
-            self.timings = layers.timings;
+            self.timings = layers.timings.clone();
             self.timings.resize += setup;
             let radius = (w.min(h) as f32 * s.style.radius as f32 / 100.).round() as u32;
-            let stage = Instant::now();
-            let opaque =
-                !photo.image.color().has_alpha() || fg.pixels().all(|pixel| pixel[3] == 255);
-            if let Some(mask) = layers.shadow {
-                for (y, (row, alpha)) in canvas
-                    .as_mut()
-                    .chunks_exact_mut(l.width as usize * 4)
-                    .zip(mask.as_raw().chunks_exact(l.width as usize))
-                    .enumerate()
-                {
-                    let covered = if opaque && y >= l.y as usize && y < (l.y + h) as usize {
-                        let inset = row_inset(y as u32 - l.y, w, h, radius);
-                        (l.x + inset, l.x + w - inset)
-                    } else {
-                        (0, 0)
-                    };
-                    for (x, (pixel, &alpha)) in
-                        row.as_chunks_mut::<4>().0.iter_mut().zip(alpha).enumerate()
-                    {
-                        if alpha > 0 && !(x >= covered.0 as usize && x < covered.1 as usize) {
-                            if pixel[3] == 255 {
-                                blend_black_over_opaque(pixel, alpha);
-                            } else {
-                                Rgba::from_slice_mut(pixel).blend(&Rgba([0, 0, 0, alpha]));
-                            }
-                        }
-                    }
-                }
-            }
-            self.timings.shadow += stage.elapsed();
-            let stage = Instant::now();
-            let width = l.width as usize * 4;
-            for y in 0..h {
-                let inset = row_inset(y, w, h, radius);
-                let begin = (y * w + inset) as usize * 4;
-                let length = (w - 2 * inset) as usize * 4;
-                let target = (l.y + y) as usize * width + (l.x + inset) as usize * 4;
-                let destination = &mut canvas.as_mut()[target..target + length];
-                let source = &fg.as_raw()[begin..begin + length];
-                if opaque {
-                    destination.copy_from_slice(source);
-                } else {
-                    for (pixel, source) in destination
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(source.as_chunks::<4>().0)
-                    {
-                        Rgba::from_slice_mut(pixel).blend(Rgba::from_slice(source));
-                    }
-                }
-            }
-            drop(fg);
-            self.timings.photograph = stage.elapsed();
+            let canvas = layers.compose(&l, radius, &mut self.timings);
             if let Some(source) = source.filter(|_| canvas.as_raw().len() <= preview::BASE_BUDGET) {
                 self.preview_base = Some(preview::CachedBase {
                     photo: source.clone(),
@@ -224,9 +173,7 @@ impl Engine {
             && canvas.width().max(canvas.height()) > s.max_edge
         {
             // Only exceptionally tiny max_edge values cannot contain even a 1 px photo and its frame.
-            canvas = DynamicImage::ImageRgba8(canvas)
-                .resize(s.max_edge, s.max_edge, imageops::FilterType::Lanczos3)
-                .to_rgba8();
+            canvas = resize::fit_rgba8(&canvas, s.max_edge, s.max_edge, Filter::Lanczos3);
         }
         Ok(canvas)
     }
@@ -235,7 +182,7 @@ impl Engine {
 /// Fast integer src-over blending of `[0, 0, 0, alpha]` over an opaque pixel (`pixel[3] == 255`),
 /// matching `image::Rgba::blend`'s truncating integer conversion.
 #[inline]
-fn blend_black_over_opaque(pixel: &mut [u8; 4], alpha: u8) {
+pub(super) fn blend_black_over_opaque(pixel: &mut [u8; 4], alpha: u8) {
     let keep = u32::from(255 - alpha);
     for channel in &mut pixel[..3] {
         *channel = (u32::from(*channel) * keep / 255) as u8;

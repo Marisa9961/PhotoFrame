@@ -1,8 +1,9 @@
+use super::resize::{self, Filter};
 use crate::metadata;
 use crate::tr;
 use anyhow::{Context, Result};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, imageops::FilterType};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use std::{
     collections::BTreeMap,
     io::{BufRead, Cursor, Read, Seek},
@@ -48,7 +49,7 @@ fn load_at_edge(path: &Path, max_edge: Option<u32>) -> Result<Photo> {
     };
     if let Some(edge) = max_edge {
         if image.width().max(image.height()) > edge {
-            image = image.resize(edge, edge, FilterType::Lanczos3);
+            image = resize::fit_dynamic(&image, edge, edge, Filter::Lanczos3);
         }
         // Keep cached previews at 8 bits per channel, including high-precision TIFF inputs.
         image = if image.color().has_alpha() {
@@ -202,6 +203,7 @@ fn jpeg_preview_scale(edge: usize, target: u32, lossless: bool) -> libjpeg_turbo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::imageops::FilterType;
 
     #[test]
     fn jpeg_header_probe_leaves_pixel_data_unread() {

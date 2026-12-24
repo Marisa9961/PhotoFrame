@@ -1,25 +1,580 @@
-use super::{ComposeTimings, Layout, Photo, effects::shadow_mask};
+use super::{
+    ComposeTimings, Layout, Photo, blend_black_over_opaque,
+    effects::{effect_dimensions, row_inset, shadow_mask},
+    resize::{self, Filter},
+};
 use crate::settings::{Background, RenderSettings};
-use image::{GrayImage, Rgba, RgbaImage, imageops};
+use image::{DynamicImage, GrayImage, Pixel, RgbImage, Rgba, RgbaImage, imageops};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
     sync::OnceLock,
     time::{Duration, Instant},
 };
 
-pub(super) struct Layers {
-    pub foreground: RgbaImage,
-    pub canvas: RgbaImage,
+const WEIGHT_SHIFT: u32 = 8;
+const WEIGHT_SCALE: u32 = 1 << WEIGHT_SHIFT;
+const ROUND_BIAS: u32 = 1 << (WEIGHT_SHIFT * 2 - 1);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Foreground<'a> {
+    BorrowedRgb(&'a RgbImage),
+    BorrowedRgba(&'a RgbaImage),
+    OwnedRgb(RgbImage),
+    OwnedRgba(RgbaImage),
+}
+
+enum ForegroundRef<'a> {
+    Rgb(&'a RgbImage),
+    Rgba(&'a RgbaImage),
+}
+
+impl Foreground<'_> {
+    fn as_ref(&self) -> ForegroundRef<'_> {
+        match self {
+            Self::BorrowedRgb(img) => ForegroundRef::Rgb(img),
+            Self::OwnedRgb(img) => ForegroundRef::Rgb(img),
+            Self::BorrowedRgba(img) => ForegroundRef::Rgba(img),
+            Self::OwnedRgba(img) => ForegroundRef::Rgba(img),
+        }
+    }
+
+    pub(super) fn is_opaque(&self) -> bool {
+        match self.as_ref() {
+            ForegroundRef::Rgb(_) => true,
+            ForegroundRef::Rgba(img) => img
+                .as_raw()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 255),
+        }
+    }
+
+    fn write_span(&self, y: u32, x_start: u32, x_end: u32, opaque: bool, dst: &mut [u8]) {
+        let len = (x_end - x_start) as usize;
+        if len == 0 {
+            return;
+        }
+        debug_assert_eq!(dst.len(), len * 4);
+        match self.as_ref() {
+            ForegroundRef::Rgb(img) => {
+                let row_off = (y as usize * img.width() as usize + x_start as usize) * 3;
+                let src = &img.as_raw()[row_off..row_off + len * 3];
+                for (out, rgb) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<3>().0)
+                {
+                    *out = [rgb[0], rgb[1], rgb[2], 255];
+                }
+            }
+            ForegroundRef::Rgba(img) => {
+                let row_off = (y as usize * img.width() as usize + x_start as usize) * 4;
+                let src = &img.as_raw()[row_off..row_off + len * 4];
+                if opaque {
+                    dst.copy_from_slice(src);
+                } else {
+                    for (pixel, source) in dst
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
+                    {
+                        Rgba::from_slice_mut(pixel).blend(Rgba::from_slice(source));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Backdrop {
+    Solid([u8; 4]),
+    BlurRgb(RgbImage),
+    BlurRgba(RgbaImage),
+}
+
+pub(super) struct Layers<'a> {
+    pub foreground: Foreground<'a>,
+    pub backdrop: Backdrop,
     pub shadow: Option<GrayImage>,
     pub timings: ComposeTimings,
 }
 
-pub(super) fn prepare(
-    photo: &Photo,
+impl Layers<'_> {
+    /// Fuse backdrop upsampling, shadow blending, and foreground placement into a single pass,
+    /// skipping backdrop/shadow work inside opaque photo spans.
+    pub(super) fn compose(
+        self,
+        layout: &Layout,
+        radius: u32,
+        timings: &mut ComposeTimings,
+    ) -> RgbaImage {
+        let stage = Instant::now();
+        let row_bytes = layout.width as usize * 4;
+        let mut raw = vec![0u8; row_bytes * layout.height as usize];
+        let opaque = self.foreground.is_opaque();
+        let mut sampler = RowSampler::new(&self.backdrop, self.shadow.as_ref(), layout);
+
+        for y in 0..layout.y {
+            let row = &mut raw[y as usize * row_bytes..(y as usize + 1) * row_bytes];
+            sampler.prepare_row(y);
+            sampler.fill_span(row, 0, layout.width as usize);
+        }
+        timings.background += stage.elapsed();
+
+        let stage = Instant::now();
+        let (w, h) = (layout.photo_w, layout.photo_h);
+        for py in 0..h {
+            let y = layout.y + py;
+            let row = &mut raw[y as usize * row_bytes..(y as usize + 1) * row_bytes];
+            let inset = row_inset(py, w, h, radius);
+            let left_end = (layout.x + inset) as usize;
+            let right_start = (layout.x + w - inset) as usize;
+            if opaque {
+                if left_end > 0 || right_start < layout.width as usize {
+                    sampler.prepare_row(y);
+                    if left_end > 0 {
+                        sampler.fill_span(&mut row[..left_end * 4], 0, left_end);
+                    }
+                    if right_start < layout.width as usize {
+                        sampler.fill_span(
+                            &mut row[right_start * 4..],
+                            right_start,
+                            layout.width as usize,
+                        );
+                    }
+                }
+                self.foreground.write_span(
+                    py,
+                    inset,
+                    w - inset,
+                    true,
+                    &mut row[left_end * 4..right_start * 4],
+                );
+            } else {
+                sampler.prepare_row(y);
+                sampler.fill_span(row, 0, layout.width as usize);
+                self.foreground.write_span(
+                    py,
+                    inset,
+                    w - inset,
+                    false,
+                    &mut row[left_end * 4..right_start * 4],
+                );
+            }
+        }
+        timings.photograph += stage.elapsed();
+
+        let stage = Instant::now();
+        for y in (layout.y + h)..layout.height {
+            let row = &mut raw[y as usize * row_bytes..(y as usize + 1) * row_bytes];
+            sampler.prepare_row(y);
+            sampler.fill_span(row, 0, layout.width as usize);
+        }
+        timings.background += stage.elapsed();
+
+        RgbaImage::from_raw(layout.width, layout.height, raw)
+            .expect("canvas buffer length matches layout dimensions")
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BilinearTap {
+    i0: u32,
+    i1: u32,
+    w0: u16,
+    w1: u16,
+}
+
+fn bilinear_taps(src_len: u32, dst_len: u32) -> Vec<BilinearTap> {
+    let mut taps = Vec::with_capacity(dst_len as usize);
+    if src_len <= 1 {
+        taps.resize(
+            dst_len as usize,
+            BilinearTap {
+                i0: 0,
+                i1: 0,
+                w0: WEIGHT_SCALE as u16,
+                w1: 0,
+            },
+        );
+        return taps;
+    }
+    if src_len == dst_len {
+        for i in 0..dst_len {
+            taps.push(BilinearTap {
+                i0: i,
+                i1: i,
+                w0: WEIGHT_SCALE as u16,
+                w1: 0,
+            });
+        }
+        return taps;
+    }
+    let scale = f64::from(src_len) / f64::from(dst_len);
+    let max = f64::from(src_len - 1);
+    for dst in 0..dst_len {
+        let pos = ((f64::from(dst) + 0.5) * scale - 0.5).clamp(0.0, max);
+        let i0 = pos.floor() as u32;
+        let i1 = (i0 + 1).min(src_len - 1);
+        let w1 = ((pos - f64::from(i0)) * f64::from(WEIGHT_SCALE)).round() as u16;
+        let w0 = WEIGHT_SCALE as u16 - w1;
+        taps.push(BilinearTap { i0, i1, w0, w1 });
+    }
+    taps
+}
+
+enum SamplerState<'a> {
+    Solid([u8; 4]),
+    SolidShadow {
+        color: [u8; 4],
+        shadow: &'a GrayImage,
+        shadow_v: Vec<u16>,
+    },
+    BlurRgb {
+        bg: &'a RgbImage,
+        bg_v: Vec<[u16; 3]>,
+    },
+    BlurRgbShadow {
+        bg: &'a RgbImage,
+        shadow: &'a GrayImage,
+        packed_v: Vec<[u16; 4]>,
+    },
+    BlurRgba {
+        bg: &'a RgbaImage,
+        bg_v: Vec<[u16; 4]>,
+    },
+    BlurRgbaShadow {
+        bg: &'a RgbaImage,
+        shadow: &'a GrayImage,
+        bg_v: Vec<[u16; 4]>,
+        shadow_v: Vec<u16>,
+    },
+}
+
+struct RowSampler<'a> {
+    x_taps: Vec<BilinearTap>,
+    y_taps: Vec<BilinearTap>,
+    state: SamplerState<'a>,
+}
+
+impl<'a> RowSampler<'a> {
+    fn new(backdrop: &'a Backdrop, shadow: Option<&'a GrayImage>, layout: &Layout) -> Self {
+        let (dims, state) = match (backdrop, shadow) {
+            (&Backdrop::Solid(color), None) => (None, SamplerState::Solid(color)),
+            (&Backdrop::Solid(color), Some(shadow)) => (
+                Some(shadow.dimensions()),
+                SamplerState::SolidShadow {
+                    color,
+                    shadow,
+                    shadow_v: vec![0; shadow.width() as usize],
+                },
+            ),
+            (Backdrop::BlurRgb(bg), None) => (
+                Some(bg.dimensions()),
+                SamplerState::BlurRgb {
+                    bg,
+                    bg_v: vec![[0; 3]; bg.width() as usize],
+                },
+            ),
+            (Backdrop::BlurRgb(bg), Some(shadow)) => {
+                debug_assert_eq!(bg.dimensions(), shadow.dimensions());
+                (
+                    Some(bg.dimensions()),
+                    SamplerState::BlurRgbShadow {
+                        bg,
+                        shadow,
+                        packed_v: vec![[0; 4]; bg.width() as usize],
+                    },
+                )
+            }
+            (Backdrop::BlurRgba(bg), None) => (
+                Some(bg.dimensions()),
+                SamplerState::BlurRgba {
+                    bg,
+                    bg_v: vec![[0; 4]; bg.width() as usize],
+                },
+            ),
+            (Backdrop::BlurRgba(bg), Some(shadow)) => {
+                debug_assert_eq!(bg.dimensions(), shadow.dimensions());
+                (
+                    Some(bg.dimensions()),
+                    SamplerState::BlurRgbaShadow {
+                        bg,
+                        shadow,
+                        bg_v: vec![[0; 4]; bg.width() as usize],
+                        shadow_v: vec![0; shadow.width() as usize],
+                    },
+                )
+            }
+        };
+        let (x_taps, y_taps) = match dims {
+            Some((src_w, src_h)) => (
+                bilinear_taps(src_w, layout.width),
+                bilinear_taps(src_h, layout.height),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        Self {
+            x_taps,
+            y_taps,
+            state,
+        }
+    }
+
+    fn prepare_row(&mut self, y: u32) {
+        let Some(&y_tap) = self.y_taps.get(y as usize) else {
+            return;
+        };
+        let (w0, w1) = (u32::from(y_tap.w0), u32::from(y_tap.w1));
+        match &mut self.state {
+            SamplerState::Solid(_) => {}
+            SamplerState::SolidShadow {
+                shadow, shadow_v, ..
+            } => {
+                interp_gray_row(shadow, y_tap.i0, y_tap.i1, w0, w1, shadow_v);
+            }
+            SamplerState::BlurRgb { bg, bg_v } => {
+                interp_rgb_row(bg, y_tap.i0, y_tap.i1, w0, w1, bg_v);
+            }
+            SamplerState::BlurRgbShadow {
+                bg,
+                shadow,
+                packed_v,
+            } => {
+                interp_rgb_shadow_row(bg, shadow, y_tap.i0, y_tap.i1, w0, w1, packed_v);
+            }
+            SamplerState::BlurRgba { bg, bg_v } => {
+                interp_rgba_row(bg, y_tap.i0, y_tap.i1, w0, w1, bg_v);
+            }
+            SamplerState::BlurRgbaShadow {
+                bg,
+                shadow,
+                bg_v,
+                shadow_v,
+            } => {
+                interp_rgba_row(bg, y_tap.i0, y_tap.i1, w0, w1, bg_v);
+                interp_gray_row(shadow, y_tap.i0, y_tap.i1, w0, w1, shadow_v);
+            }
+        }
+    }
+
+    fn fill_span(&self, dst: &mut [u8], x_start: usize, x_end: usize) {
+        if x_start >= x_end {
+            return;
+        }
+        debug_assert_eq!(dst.len(), (x_end - x_start) * 4);
+        match &self.state {
+            SamplerState::Solid(color) => {
+                for px in dst.as_chunks_mut::<4>().0 {
+                    *px = *color;
+                }
+            }
+            SamplerState::SolidShadow {
+                color, shadow_v, ..
+            } => {
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<4>().0.iter_mut().zip(taps) {
+                    let alpha = sample_u16(shadow_v, *tap);
+                    let mut px = *color;
+                    if alpha > 0 {
+                        blend_black_over_opaque(&mut px, alpha);
+                    }
+                    *out = px;
+                }
+            }
+            SamplerState::BlurRgb { bg_v, .. } => {
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<4>().0.iter_mut().zip(taps) {
+                    let p0 = bg_v[tap.i0 as usize];
+                    let p1 = bg_v[tap.i1 as usize];
+                    let (w0, w1) = (u32::from(tap.w0), u32::from(tap.w1));
+                    *out = [
+                        ((u32::from(p0[0]) * w0 + u32::from(p1[0]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[1]) * w0 + u32::from(p1[1]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[2]) * w0 + u32::from(p1[2]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        255,
+                    ];
+                }
+            }
+            SamplerState::BlurRgbShadow { packed_v, .. } => {
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<4>().0.iter_mut().zip(taps) {
+                    let p0 = packed_v[tap.i0 as usize];
+                    let p1 = packed_v[tap.i1 as usize];
+                    let (w0, w1) = (u32::from(tap.w0), u32::from(tap.w1));
+                    let mut px = [
+                        ((u32::from(p0[0]) * w0 + u32::from(p1[0]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[1]) * w0 + u32::from(p1[1]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        ((u32::from(p0[2]) * w0 + u32::from(p1[2]) * w1 + ROUND_BIAS) >> 16) as u8,
+                        255,
+                    ];
+                    let alpha =
+                        ((u32::from(p0[3]) * w0 + u32::from(p1[3]) * w1 + ROUND_BIAS) >> 16) as u8;
+                    if alpha > 0 {
+                        blend_black_over_opaque(&mut px, alpha);
+                    }
+                    *out = px;
+                }
+            }
+            SamplerState::BlurRgba { bg_v, .. } => {
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<4>().0.iter_mut().zip(taps) {
+                    *out = sample_rgba(bg_v, *tap);
+                }
+            }
+            SamplerState::BlurRgbaShadow { bg_v, shadow_v, .. } => {
+                let taps = &self.x_taps[x_start..x_end];
+                for (out, tap) in dst.as_chunks_mut::<4>().0.iter_mut().zip(taps) {
+                    let mut px = sample_rgba(bg_v, *tap);
+                    let alpha = sample_u16(shadow_v, *tap);
+                    if alpha > 0 {
+                        if px[3] == 255 {
+                            blend_black_over_opaque(&mut px, alpha);
+                        } else {
+                            Rgba::from_slice_mut(&mut px).blend(&Rgba([0, 0, 0, alpha]));
+                        }
+                    }
+                    *out = px;
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn sample_u16(row: &[u16], tap: BilinearTap) -> u8 {
+    let v0 = u32::from(row[tap.i0 as usize]);
+    let v1 = u32::from(row[tap.i1 as usize]);
+    ((v0 * u32::from(tap.w0) + v1 * u32::from(tap.w1) + ROUND_BIAS) >> 16) as u8
+}
+
+#[inline]
+fn sample_rgba(row: &[[u16; 4]], tap: BilinearTap) -> [u8; 4] {
+    let p0 = row[tap.i0 as usize];
+    let p1 = row[tap.i1 as usize];
+    let (w0, w1) = (u32::from(tap.w0), u32::from(tap.w1));
+    [
+        ((u32::from(p0[0]) * w0 + u32::from(p1[0]) * w1 + ROUND_BIAS) >> 16) as u8,
+        ((u32::from(p0[1]) * w0 + u32::from(p1[1]) * w1 + ROUND_BIAS) >> 16) as u8,
+        ((u32::from(p0[2]) * w0 + u32::from(p1[2]) * w1 + ROUND_BIAS) >> 16) as u8,
+        ((u32::from(p0[3]) * w0 + u32::from(p1[3]) * w1 + ROUND_BIAS) >> 16) as u8,
+    ]
+}
+
+fn interp_gray_row(src: &GrayImage, y0: u32, y1: u32, w0: u32, w1: u32, out: &mut [u16]) {
+    let stride = src.width() as usize;
+    let raw = src.as_raw();
+    let r0 = &raw[y0 as usize * stride..(y0 as usize + 1) * stride];
+    let r1 = &raw[y1 as usize * stride..(y1 as usize + 1) * stride];
+    for ((dst, &a), &b) in out.iter_mut().zip(r0).zip(r1) {
+        *dst = (u32::from(a) * w0 + u32::from(b) * w1) as u16;
+    }
+}
+
+fn interp_rgb_row(src: &RgbImage, y0: u32, y1: u32, w0: u32, w1: u32, out: &mut [[u16; 3]]) {
+    let stride = src.width() as usize * 3;
+    let raw = src.as_raw();
+    let r0 = &raw[y0 as usize * stride..(y0 as usize + 1) * stride];
+    let r1 = &raw[y1 as usize * stride..(y1 as usize + 1) * stride];
+    for ((dst, a), b) in out
+        .iter_mut()
+        .zip(r0.as_chunks::<3>().0)
+        .zip(r1.as_chunks::<3>().0)
+    {
+        *dst = [
+            (u32::from(a[0]) * w0 + u32::from(b[0]) * w1) as u16,
+            (u32::from(a[1]) * w0 + u32::from(b[1]) * w1) as u16,
+            (u32::from(a[2]) * w0 + u32::from(b[2]) * w1) as u16,
+        ];
+    }
+}
+
+fn interp_rgb_shadow_row(
+    bg: &RgbImage,
+    shadow: &GrayImage,
+    y0: u32,
+    y1: u32,
+    w0: u32,
+    w1: u32,
+    out: &mut [[u16; 4]],
+) {
+    let rgb_stride = bg.width() as usize * 3;
+    let bg_raw = bg.as_raw();
+    let b0 = &bg_raw[y0 as usize * rgb_stride..(y0 as usize + 1) * rgb_stride];
+    let b1 = &bg_raw[y1 as usize * rgb_stride..(y1 as usize + 1) * rgb_stride];
+    let sh_stride = shadow.width() as usize;
+    let sh_raw = shadow.as_raw();
+    let s0 = &sh_raw[y0 as usize * sh_stride..(y0 as usize + 1) * sh_stride];
+    let s1 = &sh_raw[y1 as usize * sh_stride..(y1 as usize + 1) * sh_stride];
+    for ((((dst, a), b), &sa), &sb) in out
+        .iter_mut()
+        .zip(b0.as_chunks::<3>().0)
+        .zip(b1.as_chunks::<3>().0)
+        .zip(s0)
+        .zip(s1)
+    {
+        *dst = [
+            (u32::from(a[0]) * w0 + u32::from(b[0]) * w1) as u16,
+            (u32::from(a[1]) * w0 + u32::from(b[1]) * w1) as u16,
+            (u32::from(a[2]) * w0 + u32::from(b[2]) * w1) as u16,
+            (u32::from(sa) * w0 + u32::from(sb) * w1) as u16,
+        ];
+    }
+}
+
+fn interp_rgba_row(src: &RgbaImage, y0: u32, y1: u32, w0: u32, w1: u32, out: &mut [[u16; 4]]) {
+    let stride = src.width() as usize * 4;
+    let raw = src.as_raw();
+    let r0 = &raw[y0 as usize * stride..(y0 as usize + 1) * stride];
+    let r1 = &raw[y1 as usize * stride..(y1 as usize + 1) * stride];
+    for ((dst, a), b) in out
+        .iter_mut()
+        .zip(r0.as_chunks::<4>().0)
+        .zip(r1.as_chunks::<4>().0)
+    {
+        *dst = [
+            (u32::from(a[0]) * w0 + u32::from(b[0]) * w1) as u16,
+            (u32::from(a[1]) * w0 + u32::from(b[1]) * w1) as u16,
+            (u32::from(a[2]) * w0 + u32::from(b[2]) * w1) as u16,
+            (u32::from(a[3]) * w0 + u32::from(b[3]) * w1) as u16,
+        ];
+    }
+}
+
+#[cfg(test)]
+pub(super) fn upsample_gray(src: &GrayImage, dst_w: u32, dst_h: u32) -> GrayImage {
+    let x_taps = bilinear_taps(src.width(), dst_w);
+    let y_taps = bilinear_taps(src.height(), dst_h);
+    let mut row_v = vec![0u16; src.width() as usize];
+    let mut out = GrayImage::new(dst_w, dst_h);
+    let dst_w = dst_w as usize;
+    for (y, row) in out.as_mut().chunks_exact_mut(dst_w).enumerate() {
+        let y_tap = y_taps[y];
+        interp_gray_row(
+            src,
+            y_tap.i0,
+            y_tap.i1,
+            u32::from(y_tap.w0),
+            u32::from(y_tap.w1),
+            &mut row_v,
+        );
+        for (dst, &tap) in row.iter_mut().zip(&x_taps) {
+            *dst = sample_u16(&row_v, tap);
+        }
+    }
+    out
+}
+
+pub(super) fn prepare<'a>(
+    photo: &'a Photo,
     settings: &RenderSettings,
     layout: &Layout,
     preview: bool,
-) -> Layers {
+) -> Layers<'a> {
     let worthwhile = u64::from(layout.width) * u64::from(layout.height) >= 256 * 256
         && (settings.style.background == Background::Blur || settings.style.shadow);
     let pool = if preview && worthwhile {
@@ -56,25 +611,39 @@ fn timed<T>(work: impl FnOnce() -> T) -> (T, Duration) {
     (value, started.elapsed())
 }
 
-fn prepare_with_pool(
-    photo: &Photo,
+fn prepare_foreground<'a>(photo: &'a Photo, l: &Layout) -> Foreground<'a> {
+    if photo.image.width() == l.photo_w && photo.image.height() == l.photo_h {
+        match &photo.image {
+            DynamicImage::ImageRgb8(rgb) => Foreground::BorrowedRgb(rgb),
+            DynamicImage::ImageRgba8(rgba) => Foreground::BorrowedRgba(rgba),
+            other if !other.color().has_alpha() => Foreground::OwnedRgb(other.to_rgb8()),
+            other => Foreground::OwnedRgba(other.to_rgba8()),
+        }
+    } else if !photo.image.color().has_alpha() {
+        Foreground::OwnedRgb(resize::exact_rgb8(
+            &photo.image,
+            l.photo_w,
+            l.photo_h,
+            Filter::Lanczos3,
+        ))
+    } else {
+        Foreground::OwnedRgba(resize::exact_rgba8(
+            &photo.image,
+            l.photo_w,
+            l.photo_h,
+            Filter::Lanczos3,
+        ))
+    }
+}
+
+fn prepare_with_pool<'a>(
+    photo: &'a Photo,
     s: &RenderSettings,
     l: &Layout,
     pool: Option<&ThreadPool>,
-) -> Layers {
-    let foreground = || {
-        timed(|| {
-            if photo.image.width() == l.photo_w && photo.image.height() == l.photo_h {
-                photo.image.to_rgba8()
-            } else {
-                photo
-                    .image
-                    .resize_exact(l.photo_w, l.photo_h, imageops::FilterType::Lanczos3)
-                    .to_rgba8()
-            }
-        })
-    };
-    let background = || timed(|| background(photo, s, l));
+) -> Layers<'a> {
+    let foreground = || timed(|| prepare_foreground(photo, l));
+    let backdrop = || timed(|| backdrop(photo, s, l));
     let shadow = || {
         timed(|| {
             s.style.shadow.then(|| {
@@ -84,17 +653,17 @@ fn prepare_with_pool(
             })
         })
     };
-    let ((foreground, resize), (canvas, background), (shadow, shadow_time)) =
+    let ((foreground, resize), (backdrop, background), (shadow, shadow_time)) =
         if let Some(pool) = pool {
-            let (foreground, (background, shadow)) =
-                pool.install(|| rayon::join(foreground, || rayon::join(background, shadow)));
-            (foreground, background, shadow)
+            let (foreground, (backdrop, shadow)) =
+                pool.install(|| rayon::join(foreground, || rayon::join(backdrop, shadow)));
+            (foreground, backdrop, shadow)
         } else {
-            (foreground(), background(), shadow())
+            (foreground(), backdrop(), shadow())
         };
     Layers {
         foreground,
-        canvas,
+        backdrop,
         shadow,
         timings: ComposeTimings {
             resize,
@@ -105,33 +674,37 @@ fn prepare_with_pool(
     }
 }
 
-fn background(photo: &Photo, s: &RenderSettings, l: &Layout) -> RgbaImage {
+fn backdrop(photo: &Photo, s: &RenderSettings, l: &Layout) -> Backdrop {
     match s.style.background {
-        Background::Solid => RgbaImage::from_pixel(
-            l.width,
-            l.height,
-            Rgba([s.style.color[0], s.style.color[1], s.style.color[2], 255]),
-        ),
+        Background::Solid => {
+            Backdrop::Solid([s.style.color[0], s.style.color[1], s.style.color[2], 255])
+        }
         Background::Blur => {
-            let bg_scale = (480. / l.width.max(l.height) as f32).min(1.);
-            let bg = photo.image.resize_to_fill(
-                (l.width as f32 * bg_scale).max(1.) as u32,
-                (l.height as f32 * bg_scale).max(1.) as u32,
-                imageops::FilterType::Triangle,
-            );
-            let mut bg = bg.blur(s.style.blur as f32 * 0.25).to_rgba8();
-            if s.style.background_dim > 0 {
-                let keep = 100u32.saturating_sub(s.style.background_dim);
-                for pixel in bg.pixels_mut() {
-                    for channel in &mut pixel.0[..3] {
-                        *channel = (u32::from(*channel) * keep / 100) as u8;
+            let (bg_w, bg_h) = effect_dimensions(l);
+            let sigma = s.style.blur as f32 * 0.25;
+            let keep = 100u32.saturating_sub(s.style.background_dim);
+            if !photo.image.color().has_alpha() {
+                let bg = resize::fill_rgb8(&photo.image, bg_w, bg_h);
+                let mut bg = imageops::blur(&bg, sigma);
+                if s.style.background_dim > 0 {
+                    for pixel in bg.pixels_mut() {
+                        for channel in &mut pixel.0 {
+                            *channel = (u32::from(*channel) * keep / 100) as u8;
+                        }
                     }
                 }
-            }
-            if bg.width() == l.width && bg.height() == l.height {
-                bg
+                Backdrop::BlurRgb(bg)
             } else {
-                imageops::resize(&bg, l.width, l.height, imageops::FilterType::Triangle)
+                let bg = resize::fill_rgba8(&photo.image, bg_w, bg_h);
+                let mut bg = imageops::blur(&bg, sigma);
+                if s.style.background_dim > 0 {
+                    for pixel in bg.pixels_mut() {
+                        for channel in &mut pixel.0[..3] {
+                            *channel = (u32::from(*channel) * keep / 100) as u8;
+                        }
+                    }
+                }
+                Backdrop::BlurRgba(bg)
             }
         }
     }
@@ -141,7 +714,7 @@ fn background(photo: &Photo, s: &RenderSettings, l: &Layout) -> RgbaImage {
 mod tests {
     use super::*;
     use crate::settings::StyleSettings;
-    use image::DynamicImage;
+    use image::{DynamicImage, Rgb};
 
     #[test]
     fn parallel_layers_match_serial_pixels_for_backgrounds_shadows_and_alpha() {
@@ -167,7 +740,7 @@ mod tests {
                     let serial = prepare_with_pool(&photo, &settings, &layout, None);
                     let parallel = prepare_with_pool(&photo, &settings, &layout, Some(&pool));
                     assert_eq!(parallel.foreground, serial.foreground);
-                    assert_eq!(parallel.canvas, serial.canvas);
+                    assert_eq!(parallel.backdrop, serial.backdrop);
                     assert_eq!(parallel.shadow, serial.shadow);
                 }
             }
@@ -175,10 +748,10 @@ mod tests {
     }
 
     #[test]
-    fn original_size_foreground_preserves_exact_pixels_without_resampling() {
-        let rgb = image::RgbImage::from_fn(97, 63, |x, y| {
+    fn original_size_foreground_borrows_without_resampling_or_copying() {
+        let rgb = RgbImage::from_fn(97, 63, |x, y| {
             let hi = ((x + y) % 2) as u8 * 255;
-            image::Rgb([hi, (x * 7 % 256) as u8, (y * 11 % 256) as u8])
+            Rgb([hi, (x * 7 % 256) as u8, (y * 11 % 256) as u8])
         });
         let rgba = RgbaImage::from_fn(97, 63, |x, y| {
             let hi = ((x + y) % 2) as u8 * 255;
@@ -198,19 +771,25 @@ mod tests {
             ..RenderSettings::default()
         };
         let layout = super::super::layout(97, 63, &settings);
-        for image in [DynamicImage::ImageRgb8(rgb), DynamicImage::ImageRgba8(rgba)] {
-            let expected = image.to_rgba8();
-            let photo = Photo {
-                image,
-                fields: Default::default(),
-            };
-            let layers = prepare_with_pool(&photo, &settings, &layout, None);
-            assert_eq!(layers.foreground, expected);
-        }
+        let rgb_photo = Photo {
+            image: DynamicImage::ImageRgb8(rgb.clone()),
+            fields: Default::default(),
+        };
+        let rgb_layers = prepare_with_pool(&rgb_photo, &settings, &layout, None);
+        assert!(matches!(rgb_layers.foreground, Foreground::BorrowedRgb(_)));
+        let rgba_photo = Photo {
+            image: DynamicImage::ImageRgba8(rgba.clone()),
+            fields: Default::default(),
+        };
+        let rgba_layers = prepare_with_pool(&rgba_photo, &settings, &layout, None);
+        assert!(matches!(
+            rgba_layers.foreground,
+            Foreground::BorrowedRgba(_)
+        ));
     }
 
     #[test]
-    fn blur_background_dims_before_upscaling_and_preserves_uniform_color() {
+    fn blur_background_stays_compact_and_fused_composition_preserves_uniform_color() {
         let photo = Photo {
             image: DynamicImage::ImageRgba8(RgbaImage::from_pixel(
                 800,
@@ -231,15 +810,143 @@ mod tests {
             };
             let layout = super::super::layout(800, 600, &settings);
             let layers = prepare_with_pool(&photo, &settings, &layout, None);
-            assert_eq!(layers.canvas.dimensions(), (layout.width, layout.height));
-            assert_eq!(layers.canvas.get_pixel(0, 0).0, expected);
+            let Backdrop::BlurRgba(ref compact) = layers.backdrop else {
+                panic!("Expected compact BlurRgba backdrop");
+            };
+            assert!(compact.width().max(compact.height()) <= 480);
+            let mut timings = layers.timings.clone();
+            let canvas = layers.compose(&layout, 0, &mut timings);
+            assert_eq!(canvas.dimensions(), (layout.width, layout.height));
+            assert_eq!(canvas.get_pixel(0, 0).0, expected);
             assert_eq!(
-                layers
-                    .canvas
-                    .get_pixel(layout.width / 2, layout.height / 2)
-                    .0,
+                canvas.get_pixel(layout.width - 1, layout.height - 1).0,
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn fused_composition_matches_explicit_upscaled_reference_across_modes() {
+        for is_rgb in [true, false] {
+            let photo = if is_rgb {
+                Photo {
+                    image: DynamicImage::ImageRgb8(RgbImage::from_fn(600, 400, |x, y| {
+                        Rgb([
+                            ((x * 255) / 600) as u8,
+                            ((y * 255) / 400) as u8,
+                            (((x + y) * 127) / 1000) as u8,
+                        ])
+                    })),
+                    fields: Default::default(),
+                }
+            } else {
+                Photo {
+                    image: DynamicImage::ImageRgba8(RgbaImage::from_fn(600, 400, |x, y| {
+                        Rgba([
+                            ((x * 255) / 600) as u8,
+                            ((y * 255) / 400) as u8,
+                            (((x + y) * 127) / 1000) as u8,
+                            if (x + y) % 3 == 0 { 160 } else { 255 },
+                        ])
+                    })),
+                    fields: Default::default(),
+                }
+            };
+            for background in [Background::Solid, Background::Blur] {
+                for shadow in [false, true] {
+                    for radius in [0, 8] {
+                        let settings = RenderSettings {
+                            style: StyleSettings {
+                                background,
+                                shadow,
+                                radius,
+                                padding: 5,
+                                horizontal_padding: Some(8),
+                                footer: 6,
+                                ..Default::default()
+                            },
+                            ..RenderSettings::default()
+                        };
+                        let layout = super::super::layout(600, 400, &settings);
+                        let layers = prepare_with_pool(&photo, &settings, &layout, None);
+                        let r = (layout.photo_w.min(layout.photo_h) as f32 * radius as f32 / 100.)
+                            .round() as u32;
+
+                        // Build explicit full-resolution reference from the same compact layers.
+                        let mut reference = match &layers.backdrop {
+                            Backdrop::Solid(c) => {
+                                RgbaImage::from_pixel(layout.width, layout.height, Rgba(*c))
+                            }
+                            Backdrop::BlurRgb(bg) => DynamicImage::ImageRgb8(imageops::resize(
+                                bg,
+                                layout.width,
+                                layout.height,
+                                imageops::FilterType::Triangle,
+                            ))
+                            .to_rgba8(),
+                            Backdrop::BlurRgba(bg) => imageops::resize(
+                                bg,
+                                layout.width,
+                                layout.height,
+                                imageops::FilterType::Triangle,
+                            ),
+                        };
+                        if let Some(mask) = &layers.shadow {
+                            let full_mask = imageops::resize(
+                                mask,
+                                layout.width,
+                                layout.height,
+                                imageops::FilterType::Triangle,
+                            );
+                            for (px, &a) in reference
+                                .as_mut()
+                                .as_chunks_mut::<4>()
+                                .0
+                                .iter_mut()
+                                .zip(full_mask.as_raw())
+                            {
+                                if a > 0 {
+                                    if px[3] == 255 {
+                                        blend_black_over_opaque(px, a);
+                                    } else {
+                                        Rgba::from_slice_mut(px).blend(&Rgba([0, 0, 0, a]));
+                                    }
+                                }
+                            }
+                        }
+                        let fg_rgba = photo.image.to_rgba8();
+                        let opaque = layers.foreground.is_opaque();
+                        for py in 0..layout.photo_h {
+                            let inset = row_inset(py, layout.photo_w, layout.photo_h, r);
+                            for px in inset..(layout.photo_w - inset) {
+                                let src = fg_rgba.get_pixel(px, py);
+                                let dst = reference.get_pixel_mut(layout.x + px, layout.y + py);
+                                if opaque {
+                                    *dst = *src;
+                                } else {
+                                    dst.blend(src);
+                                }
+                            }
+                        }
+
+                        let mut timings = layers.timings.clone();
+                        let actual = layers.compose(&layout, r, &mut timings);
+                        assert_eq!(actual.dimensions(), reference.dimensions());
+                        let mut max_diff = 0u8;
+                        let mut sum_diff = 0u64;
+                        for (&a, &b) in actual.as_raw().iter().zip(reference.as_raw()) {
+                            let diff = a.abs_diff(b);
+                            max_diff = max_diff.max(diff);
+                            sum_diff += u64::from(diff);
+                        }
+                        let mean = sum_diff as f64 / actual.as_raw().len() as f64;
+                        assert!(
+                            max_diff <= 2 && mean < 0.25,
+                            "is_rgb={is_rgb} bg={background:?} shadow={shadow} radius={radius}: max_diff={max_diff}, mean={mean:.4}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
